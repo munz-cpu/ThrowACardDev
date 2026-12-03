@@ -65,6 +65,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     public float TrailMinSpeed => trailMinSpeed;
     public bool IsDragging => dragging;
     public bool IsFlying { get; private set; }
+    internal bool HasFastBoost => fastBoosted;
     internal Vector2 EnemyHitHalfSize =>
         Vector2.Scale((cardRect.rect.size + enemyHitSizeOffset) * 0.5f, cardRect.localScale);
 
@@ -74,6 +75,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     private float speedMultiplier = 1f;
     private float flightSizeMultiplier = 1f;
     private WaveTerrain terrain;
+    private bool fastBoosted;
     private int wallsToClear;
     private int releaseLayoutVersion;
     private int blockedWallSteps;
@@ -134,6 +136,8 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
             float maxRotationSpeed = spinSpeed * Mathf.Clamp01(Speed / Mathf.Max(1f, trailMinSpeed));
             rotationSpeed = Mathf.Clamp(rotationSpeed, -maxRotationSpeed, maxRotationSpeed);
             Vector2 start = Position;
+            if (IsFlying && terrain != null)
+                terrain.ApplyFastBoost(start, start, ref velocity, ref fastBoosted);
             Vector2 end = IsFlying && terrain != null
                 ? terrain.AdvanceCard(start, velocity, dt) : start + velocity * dt;
             float turn = rotationSpeed * dt;
@@ -188,6 +192,8 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
                 }
             }
             BounceInsideCanvas();
+            if (IsFlying && terrain != null)
+                terrain.ApplyFastBoost(start, Position, ref velocity, ref fastBoosted);
             if (wallsToClear != 0)
                 wallsToClear &= terrain.GetOverlappingWalls(cardRect, Position);
         }
@@ -205,6 +211,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
             !TryGetPointer(eventData, out Vector2 pointer)) return;
 
         dragging = true;
+        fastBoosted = false;
         pressPosition = pointer;
         pointerMoved = false;
         flyingGrabRect.gameObject.SetActive(false);
@@ -304,6 +311,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     public void ReturnToHand(Sprite sprite, Color tint)
     {
         dragging = false;
+        fastBoosted = false;
         wallsToClear = 0;
         blockedWallSteps = 0;
         grabRangeRect.gameObject.SetActive(false);
@@ -331,7 +339,8 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     internal void BoostFromCardContact()
     {
         const float multiplier = 1.45f;
-        velocity = Vector2.ClampMagnitude(velocity * multiplier, maxSpeed * multiplier);
+        velocity = Vector2.ClampMagnitude(velocity * multiplier,
+            Mathf.Max(velocity.magnitude, maxSpeed * multiplier));
     }
 
     internal void SetWaveTerrain(WaveTerrain value) => terrain = value;

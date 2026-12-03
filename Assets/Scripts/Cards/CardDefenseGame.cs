@@ -28,6 +28,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
         public Image Image;
         public EnemyKind Kind;
         public float Speed;
+        public bool FastBoosted;
         public float Radius;
         public int Health;
         public int MaxHealth;
@@ -57,6 +58,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
     {
         public RectTransform Rect;
         public Vector2 Velocity;
+        public bool FastBoosted;
         public Suit SourceSuit;
         public CardSlot Owner;
         public int WallsToClear;
@@ -69,6 +71,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
         public RectTransform Rect;
         public Vector2 EnemyHitHalfSize;
         public Vector2 Velocity;
+        public bool FastBoosted;
         public int AttackPower;
         public bool FastHit;
         public int WallBounces;
@@ -681,6 +684,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
                 EnemyHitHalfSize = slot.Controller.EnemyHitHalfSize,
                 Velocity = direction * Mathf.Max(300f, rebound.magnitude) *
                     (1f + 0.04f * Mathf.Min(upgradeLevels[(int)Upgrade.Taffy], AbilityUnlockLevel)),
+                FastBoosted = slot.Controller.HasFastBoost,
                 AttackPower = Mathf.Max(1, Mathf.CeilToInt(
                     (1 + upgradeLevels[(int)Upgrade.Damage]) * 0.5f)) +
                     Mathf.Max(0, upgradeLevels[(int)Upgrade.Taffy] - AbilityUnlockLevel),
@@ -869,7 +873,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
             }
             Vector2 start = enemy.Rect.anchoredPosition;
             if (enemy.Kind == EnemyKind.RocketJaemin && UpdateRocketDodge(enemy, start)) continue;
-            float move = enemy.Speed * waveTerrain.SpeedAt(start) * Time.deltaTime;
+            float move = enemy.Speed * GetEnemySpeedMultiplier(enemy, start) * Time.deltaTime;
             Vector2 pos = Vector2.MoveTowards(start, waveTerrain.EnemyGoal(start, enemy.Radius), move);
             bool pulled = false;
             CardSlot heart = FindFlyingHeart(pos);
@@ -910,7 +914,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
                 pos = new Vector2(Mathf.Clamp(pos.x, -limit.x, limit.x),
                     Mathf.Clamp(pos.y, -limit.y, limit.y));
             }
-            enemy.Rect.anchoredPosition = waveTerrain.MoveEnemy(start, pos, enemy.Radius);
+            MoveEnemyOnField(enemy, start, pos);
             if (enemy.Rect.anchoredPosition.magnitude > 58f) continue;
             if (!debugInvincible)
             {
@@ -958,12 +962,25 @@ public sealed partial class CardDefenseGame : MonoBehaviour
         }
 
         Vector2 goal = enemy.RocketDashTarget.Value;
-        Vector2 next = Vector2.MoveTowards(position, goal, 850f * waveTerrain.SpeedAt(position) * Time.deltaTime);
-        Vector2 moved = waveTerrain.MoveEnemy(position, next, enemy.Radius);
-        enemy.Rect.anchoredPosition = moved;
+        Vector2 next = Vector2.MoveTowards(position, goal, 850f * GetEnemySpeedMultiplier(enemy, position) * Time.deltaTime);
+        Vector2 moved = MoveEnemyOnField(enemy, position, next);
         if ((moved - goal).sqrMagnitude < 1f || (moved - next).sqrMagnitude > 1f)
             enemy.RocketDashTarget = null;
         return true;
+    }
+
+    private float GetEnemySpeedMultiplier(Enemy enemy, Vector2 position)
+    {
+        if (!enemy.FastBoosted) enemy.FastBoosted = waveTerrain.CrossesFastZone(position, position);
+        return waveTerrain.SpeedAt(position) * (enemy.FastBoosted ? WaveTerrain.FastBoostMultiplier : 1f);
+    }
+
+    private Vector2 MoveEnemyOnField(Enemy enemy, Vector2 start, Vector2 end)
+    {
+        Vector2 moved = waveTerrain.MoveEnemy(start, end, enemy.Radius);
+        if (!enemy.FastBoosted) enemy.FastBoosted = waveTerrain.CrossesFastZone(start, moved);
+        enemy.Rect.anchoredPosition = moved;
+        return moved;
     }
 
     private static Vector2 RocketEscapeDirection(Vector2 outward, Vector2 relativeToCard, Vector2 cardDirection)
@@ -1011,7 +1028,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
     private void TriggerParaBurst(CardSlot slot)
     {
         Vector2 origin = slot.Controller.Position;
-        float radius = Mathf.Max(1f, Mathf.Min(PlayField.rect.width, PlayField.rect.height) * 0.4f);
+        float radius = Mathf.Max(1f, Mathf.Min(PlayField.rect.width, PlayField.rect.height) * 0.52f);
         int maxDamage = GetParaBurstMaxDamage();
         PlayAbilitySound(paraBurstSound != null ? paraBurstSound : anaAbilitySound, true);
         Shake(18f, 0.2f);
@@ -1150,6 +1167,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
             CloneCard clone = cloneCards[j];
             Vector2 start = clone.Rect.anchoredPosition;
             float startAngle = clone.Rect.localEulerAngles.z;
+            waveTerrain.ApplyFastBoost(start, start, ref clone.Velocity, ref clone.FastBoosted);
             Vector2 end = waveTerrain.AdvanceCard(start, clone.Velocity, dt);
             if (clone.WallLayoutVersion != waveTerrain.LayoutVersion)
             {
@@ -1193,6 +1211,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
             }
             if (bounced) clone.HitEnemies.Clear();
             clone.Rect.anchoredPosition = end;
+            waveTerrain.ApplyFastBoost(start, end, ref clone.Velocity, ref clone.FastBoosted);
             if (clone.WallsToClear != 0)
                 clone.WallsToClear &= waveTerrain.GetOverlappingWalls(clone.Rect, end);
             for (int i = enemies.Count - 1; i >= 0; i--)
@@ -1349,6 +1368,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
         {
             MiniCard mini = miniCards[j];
             Vector2 start = mini.Rect.anchoredPosition;
+            waveTerrain.ApplyFastBoost(start, start, ref mini.Velocity, ref mini.FastBoosted);
             Vector2 end = waveTerrain.AdvanceCard(start, mini.Velocity, dt);
             if (mini.WallLayoutVersion != waveTerrain.LayoutVersion)
             {
@@ -1360,9 +1380,12 @@ public sealed partial class CardDefenseGame : MonoBehaviour
                 Vector2.Dot(mini.Velocity, normal) < 0f)
             {
                 mini.Velocity = Vector2.Reflect(mini.Velocity, normal);
+                float facing = Mathf.Atan2(mini.Velocity.y, mini.Velocity.x) * Mathf.Rad2Deg - 90f;
+                mini.Rect.localRotation = Quaternion.Euler(0f, 0f, facing);
                 waveTerrain.RegisterWallHit(wallIndex);
             }
             mini.Rect.anchoredPosition = end;
+            waveTerrain.ApplyFastBoost(start, end, ref mini.Velocity, ref mini.FastBoosted);
             if (mini.WallsToClear != 0)
                 mini.WallsToClear &= waveTerrain.GetOverlappingWalls(mini.Rect, end);
             for (int i = enemies.Count - 1; i >= 0; i--)
@@ -1996,8 +2019,9 @@ public sealed partial class CardDefenseGame : MonoBehaviour
 
     private void Shake(float strength, float duration)
     {
-        shakeStrength = Mathf.Max(shakeStrength, strength);
-        shakeTime = Mathf.Max(shakeTime, duration);
+        float crowd = Mathf.InverseLerp(5f, 24f, enemies.Count);
+        shakeStrength = Mathf.Max(shakeStrength, strength * Mathf.Lerp(1f, 0.3f, crowd));
+        shakeTime = Mathf.Max(shakeTime, duration * Mathf.Lerp(1f, 0.55f, crowd));
     }
 
     private void UpdateShake()

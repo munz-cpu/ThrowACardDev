@@ -4,7 +4,7 @@ using UnityEngine;
 internal sealed class WaveTerrain
 {
     private const float SlowSpeed = 0.56f;
-    private const float FastSpeed = 2.1f;
+    public const float FastBoostMultiplier = 1.8f;
     private const float ContactGap = 0.12f;
     private const float Epsilon = 0.0001f;
     private const float TunnelSpeed = 3000f;
@@ -99,8 +99,18 @@ internal sealed class WaveTerrain
     public float SpeedAt(Vector2 position)
     {
         if (SlowZone.HasValue && SlowZone.Value.Contains(position)) return SlowSpeed;
-        if (FastZone.HasValue && FastZone.Value.Contains(position)) return FastSpeed;
         return 1f;
+    }
+
+    public bool CrossesFastZone(Vector2 start, Vector2 end) =>
+        FastZone.HasValue && (FastZone.Value.Contains(start) || FastZone.Value.Contains(end) ||
+            Crosses(FastZone.Value, start, end));
+
+    public void ApplyFastBoost(Vector2 start, Vector2 end, ref Vector2 velocity, ref bool boosted)
+    {
+        if (boosted || velocity.sqrMagnitude <= Epsilon || !CrossesFastZone(start, end)) return;
+        boosted = true;
+        velocity *= FastBoostMultiplier;
     }
 
     public Vector2 AdvanceCard(Vector2 start, Vector2 velocity, float deltaTime)
@@ -108,23 +118,12 @@ internal sealed class WaveTerrain
         Vector2 travel = velocity * deltaTime;
         if (!SlowZone.HasValue || travel.sqrMagnitude <= Epsilon) return start + travel;
 
-        // Integrate travel through the zones so a fast card still feels a zone it crosses in one frame.
-        Vector2 longestTravel = travel * FastSpeed;
-        Vector2 slow = ZoneInterval(SlowZone.Value, start, longestTravel);
-        Vector2 fast = ZoneInterval(FastZone.Value, start, longestTravel);
-        float budget = 1f / FastSpeed;
-        float progress = 0f;
-        if (slow.x <= fast.x)
-        {
-            AdvanceThrough(slow, SlowSpeed, ref progress, ref budget);
-            AdvanceThrough(fast, FastSpeed, ref progress, ref budget);
-        }
-        else
-        {
-            AdvanceThrough(fast, FastSpeed, ref progress, ref budget);
-            AdvanceThrough(slow, SlowSpeed, ref progress, ref budget);
-        }
-        return start + longestTravel * Mathf.Min(1f, progress + budget);
+        // Measure how much of this step would be spent in the slow zone.
+        Vector2 slow = ZoneInterval(SlowZone.Value, start, travel);
+        float timeAfterEntry = 1f - slow.x;
+        float slowedTravel = Mathf.Min(timeAfterEntry * SlowSpeed, slow.y - slow.x);
+        float timeAfterExit = Mathf.Max(0f, timeAfterEntry - slowedTravel / SlowSpeed);
+        return start + travel * (slow.x + slowedTravel + timeAfterExit);
     }
 
     public bool TryCardWall(RectTransform card, float turn, Vector2 start, Vector2 end,
@@ -387,16 +386,6 @@ internal sealed class WaveTerrain
     {
         return RayInterval(rect, start, delta, out float first, out float last)
             ? new Vector2(Mathf.Clamp01(first), Mathf.Clamp01(last)) : Vector2.one;
-    }
-
-    private static void AdvanceThrough(Vector2 interval, float speed, ref float progress, ref float budget)
-    {
-        float clear = Mathf.Min(budget, Mathf.Max(0f, interval.x - progress));
-        progress += clear;
-        budget -= clear;
-        float inside = Mathf.Min(budget * speed, Mathf.Max(0f, interval.y - progress));
-        progress += inside;
-        budget = Mathf.Max(0f, budget - inside / speed);
     }
 
     private static bool RayInterval(Rect rect, Vector2 start, Vector2 delta, out float enter, out float exit)
