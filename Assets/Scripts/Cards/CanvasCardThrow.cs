@@ -10,6 +10,8 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     [SerializeField] private RectTransform cardRect;
     [SerializeField] private RectTransform shadowRect;
     [SerializeField] private Image shadowImage;
+    private RectTransform playArea;
+    private RectTransform PlayArea => playArea != null ? playArea : canvasRect;
 
     [Header("던지기 설정 (초당 캔버스 좌표)")]
     [SerializeField, Min(0f)] private float throwMultiplier = 1.2f;
@@ -53,19 +55,31 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     public event Action Released;
     public event Action Thrown;
     public event Action WallBounced;
+    public event Action Clicked;
+    internal bool ClickSelectEnabled { get; set; }
     public RectTransform CardRect => cardRect;
     public Image CardImage => cardRect.GetComponent<Image>();
     public Vector2 Position => cardRect.anchoredPosition;
     public Vector2 Velocity => velocity;
-    public float Speed => velocity.magnitude;
+    public float Speed => velocity.magnitude * (IsFlying ? terrain?.SpeedAt(Position) ?? 1f : 1f);
     public float TrailMinSpeed => trailMinSpeed;
     public bool IsDragging => dragging;
     public bool IsFlying { get; private set; }
+    internal Vector2 EnemyHitHalfSize =>
+        Vector2.Scale((cardRect.rect.size + enemyHitSizeOffset) * 0.5f, cardRect.localScale);
 
     private Vector2 handPosition;
     private Vector2 baseSize;
+    private Vector2 enemyHitSizeOffset;
     private float speedMultiplier = 1f;
     private float flightSizeMultiplier = 1f;
+    private WaveTerrain terrain;
+    private int wallsToClear;
+    private int releaseLayoutVersion;
+    private int blockedWallSteps;
+    private float lastBlockedWallTime;
+    private bool pointerMoved;
+    private Vector2 pressPosition;
 
     private Vector2 velocity;
     private Vector2 pointerOffset;
@@ -76,8 +90,11 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     private bool dragging;
     private float lift;
 
-    private void Awake()
+    private void Awake() => InitializeCard();
+
+    private void InitializeCard()
     {
+        if (flyingGrabRect != null) return;
         if (canvasRect == null || cardRect == null || shadowRect == null || shadowImage == null)
         {
             Debug.LogError("CanvasCardThrow의 캔버스, 카드, 그림자 참조를 연결하세요.", this);
@@ -114,15 +131,65 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
         else
         {
             float dt = Time.deltaTime;
-            float maxRotationSpeed = spinSpeed *
-                Mathf.Clamp01(velocity.magnitude / Mathf.Max(1f, trailMinSpeed));
+            float maxRotationSpeed = spinSpeed * Mathf.Clamp01(Speed / Mathf.Max(1f, trailMinSpeed));
             rotationSpeed = Mathf.Clamp(rotationSpeed, -maxRotationSpeed, maxRotationSpeed);
-            cardRect.anchoredPosition += velocity * dt;
-            cardRect.Rotate(0f, 0f, rotationSpeed * dt);
+            Vector2 start = Position;
+            Vector2 end = IsFlying && terrain != null
+                ? terrain.AdvanceCard(start, velocity, dt) : start + velocity * dt;
+            float turn = rotationSpeed * dt;
+            int wallIndex = -1;
+            Vector2 normal = Vector2.zero;
+            if (IsFlying && terrain != null)
+            {
+                if (releaseLayoutVersion != terrain.LayoutVersion)
+                {
+                    wallsToClear = 0;
+                    blockedWallSteps = 0;
+                    releaseLayoutVersion = terrain.LayoutVersion;
+                }
+                Vector2 intendedEnd = end;
+                float intendedTurn = turn;
+                terrain.ResolveFlyingCardWall(cardRect, turn, start, end, velocity, ref wallsToClear,
+                    out end, out normal, out wallIndex, out turn);
+                if ((end - start).sqrMagnitude >= 144f ||
+                    Time.unscaledTime - lastBlockedWallTime > 0.13f) blockedWallSteps = 0;
+                if (wallIndex >= 0 && (end - start).sqrMagnitude < 144f)
+                {
+                    blockedWallSteps++;
+                    lastBlockedWallTime = Time.unscaledTime;
+                }
+                if (blockedWallSteps >= 4)
+                {
+                    // Let a spinning card leave a pinch before its wall collision is armed again.
+                    if (velocity.sqrMagnitude < 1600f && normal != Vector2.zero)
+                    {
+                        velocity = normal * 115f;
+                        intendedEnd = start + velocity * dt;
+                    }
+                    wallsToClear |= 1 << wallIndex;
+                    terrain.ResolveFlyingCardWall(cardRect, intendedTurn, start, intendedEnd, velocity,
+                        ref wallsToClear, out end, out normal, out wallIndex, out turn);
+                    blockedWallSteps = 0;
+                }
+            }
+            cardRect.Rotate(0f, 0f, turn);
             float damping = Mathf.Exp(-friction * dt);
             velocity *= damping;
             rotationSpeed *= damping;
+            cardRect.anchoredPosition = end;
+            if (wallIndex >= 0)
+            {
+                float incoming = Vector2.Dot(velocity, normal);
+                if (incoming < 0f)
+                {
+                    velocity = Vector2.Reflect(velocity, normal) * bounce;
+                    terrain.RegisterWallHit(wallIndex);
+                    WallBounced?.Invoke();
+                }
+            }
             BounceInsideCanvas();
+            if (wallsToClear != 0)
+                wallsToClear &= terrain.GetOverlappingWalls(cardRect, Position);
         }
 
         lift = Mathf.MoveTowards(lift, dragging ? 1f : 0f, Time.unscaledDeltaTime * 8f);
@@ -138,6 +205,8 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
             !TryGetPointer(eventData, out Vector2 pointer)) return;
 
         dragging = true;
+        pressPosition = pointer;
+        pointerMoved = false;
         flyingGrabRect.gameObject.SetActive(false);
         velocity = Vector2.zero;
         rotationSpeed = 0f;
@@ -153,15 +222,17 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     public void OnDrag(PointerEventData eventData)
     {
         if (!dragging || !TryGetPointer(eventData, out Vector2 pointer)) return;
+        pointerMoved |= (pointer - pressPosition).sqrMagnitude >= 64f;
 
         Vector2 previousPosition = cardRect.anchoredPosition;
         Vector2 offset = Vector2.ClampMagnitude(pointer + pointerOffset - grabStartPosition,
             maxGrabDistance);
         Vector2 limit = GetCanvasLimit();
         Vector2 target = grabStartPosition + offset;
-        cardRect.anchoredPosition = new Vector2(
+        target = new Vector2(
             Mathf.Clamp(target.x, -limit.x, limit.x),
             Mathf.Clamp(target.y, -limit.y, limit.y));
+        cardRect.anchoredPosition = target;
         float elapsed = Time.unscaledTime - lastDragTime;
         Vector2 movement = cardRect.anchoredPosition - previousPosition;
         if (elapsed > 0.001f && movement.sqrMagnitude > 0.01f)
@@ -177,29 +248,51 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
         if (!dragging || eventData.button != PointerEventData.InputButton.Left) return;
         dragging = false;
         grabRangeRect.gameObject.SetActive(false);
-        if (Time.unscaledTime - lastDragTime > 0.1f) dragVelocity = Vector2.zero;
+        if (Time.unscaledTime - lastDragTime > 0.1f || (ClickSelectEnabled && !pointerMoved))
+            dragVelocity = Vector2.zero;
         velocity = Vector2.ClampMagnitude(dragVelocity * throwMultiplier * speedMultiplier, maxSpeed);
         rotationSpeed = velocity.sqrMagnitude > 100f
             ? spinSpeed * (velocity.x >= 0f ? -1f : 1f) : 0f;
         if (velocity.sqrMagnitude > 100f)
         {
+            // A card released inside a wall may exit it before that wall can bounce it again.
+            wallsToClear = terrain?.GetOverlappingWalls(cardRect, Position) ?? 0;
+            releaseLayoutVersion = terrain?.LayoutVersion ?? 0;
+            blockedWallSteps = 0;
             IsFlying = true;
             flyingGrabRect.gameObject.SetActive(true);
             Thrown?.Invoke();
         }
-        else IsFlying = false;
+        else
+        {
+            IsFlying = false;
+            if (!pointerMoved) Clicked?.Invoke();
+        }
         Released?.Invoke();
     }
 
-    public void Configure(float newSpeedMultiplier, float sizeMultiplier, float handY)
+    public void Configure(float newSpeedMultiplier, float sizeMultiplier, float handY,
+        float? enemyHitSizeMultiplier = null)
+    {
+        Configure(newSpeedMultiplier, sizeMultiplier, new Vector2(0f, handY), enemyHitSizeMultiplier);
+    }
+
+    internal void Configure(float newSpeedMultiplier, float sizeMultiplier, Vector2 home,
+        float? enemyHitSizeMultiplier = null)
     {
         speedMultiplier = newSpeedMultiplier;
         cardRect.sizeDelta = baseSize * sizeMultiplier;
+        enemyHitSizeOffset = baseSize * ((enemyHitSizeMultiplier ?? sizeMultiplier) - sizeMultiplier);
         flyingGrabRect.sizeDelta = cardRect.sizeDelta + Vector2.one * flyingGrabPadding * 2f;
         shadowRect.sizeDelta = cardRect.sizeDelta;
-        handPosition = new Vector2(0f, handY);
-        if (!IsFlying && !dragging) cardRect.anchoredPosition = handPosition;
+        SetHomePosition(home);
         UpdateAppearance();
+    }
+
+    internal void SetHomePosition(Vector2 position)
+    {
+        handPosition = position;
+        if (!IsFlying && !dragging) cardRect.anchoredPosition = handPosition;
     }
 
     public void SetFlightSizeMultiplier(float multiplier)
@@ -211,6 +304,8 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     public void ReturnToHand(Sprite sprite, Color tint)
     {
         dragging = false;
+        wallsToClear = 0;
+        blockedWallSteps = 0;
         grabRangeRect.gameObject.SetActive(false);
         IsFlying = false;
         flightSizeMultiplier = 1f;
@@ -230,14 +325,75 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
 
     public void MultiplySpeed(float multiplier)
     {
-        velocity = Vector2.ClampMagnitude(velocity * multiplier, maxSpeed);
+        velocity = Vector2.ClampMagnitude(velocity * multiplier, Mathf.Max(maxSpeed, velocity.magnitude));
+    }
+
+    internal void BoostFromCardContact()
+    {
+        const float multiplier = 1.45f;
+        velocity = Vector2.ClampMagnitude(velocity * multiplier, maxSpeed * multiplier);
+    }
+
+    internal void SetWaveTerrain(WaveTerrain value) => terrain = value;
+
+    internal void SetPlayArea(RectTransform area)
+    {
+        playArea = area;
+        shadowRect.SetParent(area, false);
+        foreach (TrailGhost ghost in trailGhosts) ghost.Rect.SetParent(area, false);
+        grabRangeRect.SetParent(area, false);
+        cardRect.SetParent(area, false);
+    }
+
+    internal CanvasCardThrow CreateSecondCard()
+    {
+        var card = new GameObject("Throwing Card 2", typeof(RectTransform), typeof(Image));
+        card.SetActive(false);
+        RectTransform rect = (RectTransform)card.transform;
+        rect.SetParent(PlayArea, false);
+        rect.SetSiblingIndex(cardRect.GetSiblingIndex() + 1);
+        rect.anchorMin = cardRect.anchorMin;
+        rect.anchorMax = cardRect.anchorMax;
+        rect.pivot = cardRect.pivot;
+        rect.anchoredPosition = handPosition;
+        Image image = card.GetComponent<Image>();
+        image.preserveAspect = CardImage.preserveAspect;
+        image.material = CardImage.material;
+        RectTransform shadow = Instantiate(shadowRect, PlayArea);
+        shadow.name = "Card Shadow 2";
+        shadow.SetSiblingIndex(shadowRect.GetSiblingIndex() + 1);
+        rect.sizeDelta = baseSize;
+        var next = card.AddComponent<CanvasCardThrow>();
+        next.canvasRect = canvasRect;
+        next.playArea = playArea;
+        next.cardRect = rect;
+        next.shadowRect = shadow;
+        next.shadowImage = shadow.GetComponent<Image>();
+        next.throwMultiplier = throwMultiplier;
+        next.maxSpeed = maxSpeed;
+        next.maxGrabDistance = maxGrabDistance;
+        next.friction = friction;
+        next.bounce = bounce;
+        next.spinSpeed = spinSpeed;
+        next.flyingGrabPadding = flyingGrabPadding;
+        next.grabRangeSprite = grabRangeSprite;
+        next.grabRangeGrowSeconds = grabRangeGrowSeconds;
+        next.grabRangeRotationSpeed = grabRangeRotationSpeed;
+        next.trailMinSpeed = trailMinSpeed;
+        next.trailSpawnInterval = trailSpawnInterval;
+        next.trailLifetime = trailLifetime;
+        next.trailColor = trailColor;
+        next.SetWaveTerrain(terrain);
+        next.InitializeCard();
+        card.SetActive(true);
+        return next;
     }
 
     private bool TryGetPointer(PointerEventData eventData, out Vector2 pointer)
     {
         if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-            canvasRect, eventData.position, eventData.pressEventCamera, out pointer)) return false;
-        pointer -= canvasRect.rect.center;
+            PlayArea, eventData.position, eventData.pressEventCamera, out pointer)) return false;
+        pointer -= PlayArea.rect.center;
         return true;
     }
 
@@ -245,7 +401,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     {
         var rangeObject = new GameObject("Grab Range", typeof(RectTransform), typeof(Image));
         grabRangeRect = rangeObject.GetComponent<RectTransform>();
-        grabRangeRect.SetParent(canvasRect, false);
+        grabRangeRect.SetParent(PlayArea, false);
         grabRangeRect.anchorMin = grabRangeRect.anchorMax = new Vector2(0.5f, 0.5f);
         grabRangeRect.sizeDelta = Vector2.one * (maxGrabDistance * 2f);
         grabRangeRect.SetSiblingIndex(cardRect.GetSiblingIndex());
@@ -296,27 +452,17 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
     {
         Vector2 limit = GetCanvasLimit();
         Vector2 pos = cardRect.anchoredPosition;
-        if (pos.x < -limit.x)
+        bool hitX = Mathf.Abs(pos.x) > limit.x && pos.x * velocity.x > 0f;
+        bool hitY = Mathf.Abs(pos.y) > limit.y && pos.y * velocity.y > 0f;
+        cardRect.anchoredPosition = new Vector2(Mathf.Clamp(pos.x, -limit.x, limit.x),
+            Mathf.Clamp(pos.y, -limit.y, limit.y));
+        if (hitX) velocity.x = -velocity.x;
+        if (hitY) velocity.y = -velocity.y;
+        if (hitX || hitY)
         {
-            pos.x = -limit.x;
-            if (velocity.x < 0f) { velocity.x = -velocity.x * bounce; WallBounced?.Invoke(); }
+            velocity *= bounce;
+            WallBounced?.Invoke();
         }
-        else if (pos.x > limit.x)
-        {
-            pos.x = limit.x;
-            if (velocity.x > 0f) { velocity.x = -velocity.x * bounce; WallBounced?.Invoke(); }
-        }
-        if (pos.y < -limit.y)
-        {
-            pos.y = -limit.y;
-            if (velocity.y < 0f) { velocity.y = -velocity.y * bounce; WallBounced?.Invoke(); }
-        }
-        else if (pos.y > limit.y)
-        {
-            pos.y = limit.y;
-            if (velocity.y > 0f) { velocity.y = -velocity.y * bounce; WallBounced?.Invoke(); }
-        }
-        cardRect.anchoredPosition = pos;
     }
 
     private Vector2 GetCanvasLimit()
@@ -326,7 +472,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
         float s = Mathf.Abs(Mathf.Sin(angle));
         Vector2 half = cardRect.rect.size * (cardRect.localScale.x * 0.5f);
         Vector2 extent = new Vector2(c * half.x + s * half.y, s * half.x + c * half.y);
-        return Vector2.Max(Vector2.zero, canvasRect.rect.size * 0.5f - extent);
+        return Vector2.Max(Vector2.zero, PlayArea.rect.size * 0.5f - extent);
     }
 
     private void UpdateAppearance()
@@ -344,7 +490,7 @@ public sealed class CanvasCardThrow : MonoBehaviour, IPointerDownHandler, IDragH
         {
             var obj = new GameObject("Card Trail " + (i + 1), typeof(RectTransform), typeof(Image));
             RectTransform rect = obj.GetComponent<RectTransform>();
-            rect.SetParent(canvasRect, false);
+            rect.SetParent(PlayArea, false);
             rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
             rect.sizeDelta = cardRect.sizeDelta;
             rect.SetSiblingIndex(cardRect.GetSiblingIndex());

@@ -6,12 +6,17 @@ using UnityEngine.UI;
 using UnityEngine.InputSystem;
 
 /// <summary>Single-screen, one-card-at-a-time defense game. All gameplay uses Canvas coordinates.</summary>
-public sealed class CardDefenseGame : MonoBehaviour
+public sealed partial class CardDefenseGame : MonoBehaviour
 {
     private enum Suit { Heart, Club, Spade, Diamond }
     private enum VisualTheme { School, Classic }
-    private enum EnemyKind { Basic, Runner, Tank, Boss }
-    private enum Upgrade { Damage, Speed, Size, Ana, Creal, Taffy, Pharah, Count }
+    private enum EnemyKind { Basic, Runner, Tank, Boss, RocketJaemin }
+    private enum Upgrade { Damage, Speed, Size, Ana, Creal, Taffy, Pharah, ExtraCard, Count }
+    public const int RanksPerSuit = 13;
+    private const int SuitCount = 4;
+    private const int DeckSize = SuitCount * RanksPerSuit;
+    private const int LegacySchoolRanksPerSuit = 12;
+    private const int LegacySchoolDeckSize = SuitCount * LegacySchoolRanksPerSuit;
     private const string AnaDisplayName = "ANA";
     private const string CrealDisplayName = "C,REAL";
     private const string TapieDisplayName = "TAPIE";
@@ -26,7 +31,7 @@ public sealed class CardDefenseGame : MonoBehaviour
         public float Radius;
         public int Health;
         public int MaxHealth;
-        public int LastHitThrow;
+        public readonly int[] LastHitThrow = new int[2];
         public RectTransform HealthFill;
         public Text VulnerabilityText;
         public int VulnerabilityStacks;
@@ -35,6 +40,8 @@ public sealed class CardDefenseGame : MonoBehaviour
         public float PullParticleTimer;
         public bool PharahLatched;
         public Vector2 KnockbackVelocity;
+        public bool RocketDodged;
+        public Vector2? RocketDashTarget;
     }
 
     private sealed class GravityMote
@@ -43,6 +50,7 @@ public sealed class CardDefenseGame : MonoBehaviour
         public Image Image;
         public float Age;
         public float Size;
+        public CardSlot Owner;
     }
 
     private sealed class MiniCard
@@ -50,16 +58,23 @@ public sealed class CardDefenseGame : MonoBehaviour
         public RectTransform Rect;
         public Vector2 Velocity;
         public Suit SourceSuit;
+        public CardSlot Owner;
+        public int WallsToClear;
+        public int WallLayoutVersion;
         public readonly HashSet<Enemy> HitEnemies = new HashSet<Enemy>();
     }
 
     private sealed class CloneCard
     {
         public RectTransform Rect;
+        public Vector2 EnemyHitHalfSize;
         public Vector2 Velocity;
         public int AttackPower;
         public bool FastHit;
         public int WallBounces;
+        public int WallsToClear;
+        public int WallLayoutVersion;
+        public CardSlot Owner;
         public Suit SourceSuit;
         public readonly HashSet<Enemy> HitEnemies = new HashSet<Enemy>();
     }
@@ -85,16 +100,17 @@ public sealed class CardDefenseGame : MonoBehaviour
     [SerializeField] private RectTransform suitSelector;
     [SerializeField] private Button[] suitButtons = new Button[4];
     [SerializeField] private Sprite[] suitSprites = new Sprite[4];
-    [SerializeField] private Sprite[] rankSprites = new Sprite[48];
+    [SerializeField] private Sprite[] rankSprites = new Sprite[DeckSize];
     [Header("카드 테마")]
     [SerializeField] private VisualTheme visualTheme = VisualTheme.Classic;
-    [SerializeField] private Sprite[] classicRankSprites = new Sprite[52];
+    [SerializeField] private Sprite[] classicRankSprites = new Sprite[DeckSize];
     [SerializeField] private Suit selectedSuit = Suit.Spade;
 
     [Header("적 이미지")]
     [SerializeField] private Sprite basicEnemySprite;
     [SerializeField] private Sprite runnerEnemySprite;
     [SerializeField] private Sprite tankEnemySprite;
+    [SerializeField] private Sprite rocketJaeminSprite;
 
     [Header("게임 밸런스")]
     [SerializeField, Min(1)] private int startingCoreHealth = 15;
@@ -134,7 +150,7 @@ public sealed class CardDefenseGame : MonoBehaviour
     [SerializeField, Min(1f)] private float pharahLatchedRadiusMultiplier = 2.5f;
     [SerializeField, Min(0f)] private float pharahPullSpeed = 300f;
     [SerializeField, Min(1)] private int anaHitsPerBurst = 7;
-    [SerializeField, Min(1)] private int paraHitsPerBurst = 7;
+    [SerializeField, Min(1)] private int paraHitsPerBurst = 12;
     [SerializeField, Min(1)] private int anaMiniCardCount = 6;
     [SerializeField, Min(0f)] private float anaMiniCardSpeed = 480f;
     [SerializeField, Min(1f)] private float serialSpeedMultiplier = 1.1f;
@@ -210,17 +226,8 @@ public sealed class CardDefenseGame : MonoBehaviour
     private bool debugInvincible;
     private float coreRegenTimer;
     private Image coreHealthFill;
-    private int combo;
-    private int wallBounces;
-    private int throwSequence;
-    private int anaHitCount;
-    private int paraHitCount;
-    private bool paraBurstReady;
-    private int serialStacks;
     private float nextSpawnTime;
     private float nextWaveTime;
-    private float flightEndTime;
-    private float slowTime;
     private float corePulse;
     private float coreDamageFlashRemaining;
     private Color coreBaseColor;
@@ -234,8 +241,8 @@ public sealed class CardDefenseGame : MonoBehaviour
     private float nextHitSoundTime;
     private float nextBounceSoundTime;
     private float nextAbilitySoundTime;
-    private Coroutine hitPause;
-    private bool hitPauseActive;
+    private float hitPauseUntil;
+    private float nextHitPauseTime;
     private Image aimDimmer;
     private RectTransform passiveDescriptionPanel;
     private Text passiveDescriptionText;
@@ -253,10 +260,7 @@ public sealed class CardDefenseGame : MonoBehaviour
     private Camera uiCamera;
     private Vector2Int lastScreenSize;
     private Vector2 lastCanvasSize;
-    private Sprite selectedCardSprite;
     private bool IsClassicTheme => visualTheme == VisualTheme.Classic;
-    private Vector2 previousCardPosition;
-    private float previousCardAngle;
 
     private void Awake()
     {
@@ -266,8 +270,8 @@ public sealed class CardDefenseGame : MonoBehaviour
             gameOverPanel == null ||
             restartButton == null || suitSelector == null || suitButtons == null || suitButtons.Length != 4 ||
             suitSprites == null || suitSprites.Length != 4 ||
-            rankSprites == null || rankSprites.Length != 48 ||
-            IsClassicTheme && (classicRankSprites == null || classicRankSprites.Length != 52))
+            rankSprites == null || (rankSprites.Length != DeckSize && rankSprites.Length != LegacySchoolDeckSize) ||
+            IsClassicTheme && (classicRankSprites == null || classicRankSprites.Length != DeckSize))
         {
             Debug.LogError("CardDefenseGame의 씬 UI 참조를 연결하세요.", this);
             enabled = false;
@@ -286,6 +290,8 @@ public sealed class CardDefenseGame : MonoBehaviour
             return;
         }
         audioSource.playOnAwake = false;
+        cardThrow.SetWaveTerrain(waveTerrain);
+        waveTerrain.CardTunneled += OnCardTunneled;
         AddCardOutline(cardThrow.CardImage);
         abilityAudioSource = gameObject.AddComponent<AudioSource>();
         abilityAudioSource.playOnAwake = false;
@@ -328,12 +334,10 @@ public sealed class CardDefenseGame : MonoBehaviour
             }
         }
         restartButton.onClick.AddListener(() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex));
+        LoadBestScore();
         CreateFinalScoreText();
         gameOverPanel.SetActive(false);
-        cardThrow.Grabbed += OnGrabbed;
-        cardThrow.Released += OnReleased;
-        cardThrow.Thrown += OnThrown;
-        cardThrow.WallBounced += OnWallBounced;
+        AddCardSlot(cardThrow, selectedSuit);
         if (IsClassicTheme)
         {
             coreImage.sprite = uiSprite;
@@ -376,22 +380,24 @@ public sealed class CardDefenseGame : MonoBehaviour
     private void Start()
     {
         Canvas.ForceUpdateCanvases();
+        CreatePlayField();
         UpdateResponsiveLayout();
-        PickRandomCard();
-        PrepareCard();
+        PickRandomCard(cardSlots[0]);
+        PrepareCard(cardSlots[0]);
         BeginWave();
     }
 
     private void OnDestroy()
     {
         Time.timeScale = 1f;
+        waveTerrain.CardTunneled -= OnCardTunneled;
+        ClearWaveTerrain();
+        UpdateBestScore();
+        SaveBestScore();
+        if (comboChime != null) Destroy(comboChime);
         if (paraShockwaveSprite != null) Destroy(paraShockwaveSprite);
         if (paraShockwaveTexture != null) Destroy(paraShockwaveTexture);
-        if (cardThrow == null) return;
-        cardThrow.Grabbed -= OnGrabbed;
-        cardThrow.Released -= OnReleased;
-        cardThrow.Thrown -= OnThrown;
-        cardThrow.WallBounced -= OnWallBounced;
+        foreach (CardSlot slot in cardSlots) DetachCardSlot(slot);
     }
 
     private void OnDisable()
@@ -408,6 +414,7 @@ public sealed class CardDefenseGame : MonoBehaviour
         if (gameOver) return;
         UpdateCoreRegen();
         UpdateSpawning();
+        UpdateWaveTerrain();
         UpdateEnemies();
         UpdateGravityMotes();
         UpdateSkillTreeHover();
@@ -436,30 +443,50 @@ public sealed class CardDefenseGame : MonoBehaviour
     private void UpdateResponsiveLayout()
     {
         lastCanvasSize = canvasRect.rect.size;
+        ResizePlayField();
+        ResizeWaveTerrain();
         if (passiveDescriptionPanel != null)
             passiveDescriptionPanel.anchoredPosition = new Vector2(0f,
                 lastCanvasSize.y * 0.19f + cardThrow.CardRect.rect.height * 0.5f + 38f);
-        if (cardThrow != null)
-            cardThrow.Configure(1f + 0.08f * upgradeLevels[(int)Upgrade.Speed],
-                1f + 0.06f * upgradeLevels[(int)Upgrade.Size], -lastCanvasSize.y * 0.31f);
+        if (cardThrow != null) ConfigureCard();
+    }
+
+    private void ConfigureCard()
+    {
+        foreach (CardSlot slot in cardSlots) ConfigureCard(slot);
+    }
+
+    private void ConfigureCard(CardSlot slot)
+    {
+        int sizeLevel = upgradeLevels[(int)Upgrade.Size];
+        slot.Controller.Configure(1f + 0.08f * upgradeLevels[(int)Upgrade.Speed],
+            1f + 0.02f * sizeLevel, GetCardHome(slot),
+            enemyHitSizeMultiplier: 1f + 0.06f * sizeLevel);
     }
 
     private void LateUpdate()
     {
         if (gameOver) return;
-        CheckCardHits();
+        UpdateCardContactBoost();
+        foreach (CardSlot slot in cardSlots) CheckCardHits(slot);
         UpdateCloneCards();
         UpdateMiniCards();
-        UpdateFlight();
+        foreach (CardSlot slot in cardSlots) UpdateFlight(slot);
+        UpdateReplacementMarker();
     }
 
     public void SelectSuit(int suit)
     {
-        if (suit < 0 || suit >= 4 || gameOver || cardThrow.IsDragging) return;
-        if (selectedSuit != (Suit)suit) serialStacks = 0;
-        selectedSuit = (Suit)suit;
-        PickRandomCard();
-        PrepareCard();
+        if (suit < 0 || suit >= 4 || gameOver || AnyCardDragging()) return;
+        CardSlot slot = cardSlots.Count == 1 ? cardSlots[0] : replacementSlot;
+        if (slot == null) return;
+        if (slot.Suit != (Suit)suit) slot.SerialStacks = 0;
+        slot.Suit = (Suit)suit;
+        slot.Combo = 0;
+        ShowCombo(slot);
+        PickRandomCard(slot);
+        PrepareCard(slot);
+        SetReplacementSlot(null);
         selectedDescriptionSuit = suit;
         selectedDescriptionUntil = Time.unscaledTime + 2.5f;
         ShowPassiveDescription(suit);
@@ -467,28 +494,26 @@ public sealed class CardDefenseGame : MonoBehaviour
         suitMenuDismissed = true;
     }
 
-    private void PrepareCard()
+    private void PrepareCard(CardSlot slot)
     {
-        ClearGravityMotes();
-        cardThrow.SetFlightSizeMultiplier(1f);
-        wallBounces = 0;
-        slowTime = 0f;
-        float handY = -canvasRect.rect.height * 0.31f;
-        cardThrow.Configure(1f + 0.08f * upgradeLevels[(int)Upgrade.Speed],
-            1f + 0.06f * upgradeLevels[(int)Upgrade.Size], handY);
-        Sprite sprite = selectedCardSprite;
-        cardThrow.ReturnToHand(sprite, sprite == null ? new Color(0.98f, 0.98f, 1f) : Color.white);
-        previousCardPosition = cardThrow.Position;
-        previousCardAngle = cardThrow.CardRect.localEulerAngles.z;
+        ClearGravityMotes(slot);
+        slot.Controller.SetFlightSizeMultiplier(1f);
+        slot.WallBounces = 0;
+        slot.SlowTime = 0f;
+        ConfigureCard(slot);
+        Sprite sprite = slot.Sprite;
+        slot.Controller.ReturnToHand(sprite, sprite == null ? new Color(0.98f, 0.98f, 1f) : Color.white);
+        slot.PreviousPosition = slot.Controller.Position;
+        slot.PreviousAngle = slot.Controller.CardRect.localEulerAngles.z;
         UpdateSuitCards();
     }
 
-    private void PickRandomCard()
+    private void PickRandomCard(CardSlot slot)
     {
-        int count = IsClassicTheme ? 13 : 12;
         Sprite[] sprites = IsClassicTheme ? classicRankSprites : rankSprites;
-        int row = IsClassicTheme ? GetClassicSuitRow(selectedSuit) : (int)selectedSuit;
-        selectedCardSprite = sprites[row * count + Random.Range(0, count)];
+        int count = sprites.Length / SuitCount;
+        int row = IsClassicTheme ? GetClassicSuitRow(slot.Suit) : (int)slot.Suit;
+        slot.Sprite = sprites[row * count + Random.Range(0, count)];
     }
 
     private static int GetClassicSuitRow(Suit suit)
@@ -500,7 +525,7 @@ public sealed class CardDefenseGame : MonoBehaviour
 
     private Sprite GetSuitSprite(Suit suit)
     {
-        return IsClassicTheme ? classicRankSprites[GetClassicSuitRow(suit) * 13]
+        return IsClassicTheme ? classicRankSprites[GetClassicSuitRow(suit) * RanksPerSuit]
             : suitSprites[(int)suit];
     }
 
@@ -515,16 +540,17 @@ public sealed class CardDefenseGame : MonoBehaviour
 
     private void UpdateSuitCards()
     {
+        CardSlot slot = replacementSlot ?? cardSlots[0];
         for (int i = 0; i < suitButtons.Length; i++)
         {
-            suitCardImages[i].color = i == (int)selectedSuit ? Color.white : new Color(0.80f, 0.82f, 0.88f);
+            suitCardImages[i].color = i == (int)slot.Suit ? Color.white : new Color(0.80f, 0.82f, 0.88f);
         }
     }
 
     private void UpdateSuitMenu()
     {
         Mouse mouse = Mouse.current;
-        bool canOpen = !cardThrow.IsDragging && mouse != null;
+        bool canOpen = !AnyCardDragging() && mouse != null;
         Vector2 screenPoint = mouse == null ? Vector2.zero : mouse.position.ReadValue();
         bool pointerOnMenu = false;
         if (canOpen && RectTransformUtility.ScreenPointToLocalPointInRectangle(
@@ -536,7 +562,7 @@ public sealed class CardDefenseGame : MonoBehaviour
                 fromBottom < (suitMenuOpen ? 205f : 95f);
         }
         if (!pointerOnMenu) suitMenuDismissed = false;
-        bool shouldOpen = canOpen && pointerOnMenu && !suitMenuDismissed;
+        bool shouldOpen = canOpen && (cardSlots.Count > 1 ? replacementSlot != null : pointerOnMenu && !suitMenuDismissed);
         if (shouldOpen != suitMenuOpen) suitMenuChangedAt = Time.unscaledTime;
         suitMenuOpen = shouldOpen;
         float elapsed = Time.unscaledTime - suitMenuChangedAt;
@@ -573,25 +599,26 @@ public sealed class CardDefenseGame : MonoBehaviour
         else HidePassiveDescription();
     }
 
-    private void OnThrown()
+    private void OnThrown(CardSlot slot)
     {
-        if (cardThrow.Speed >= throwSoundMinSpeed)
+        if (slot.Controller.Speed >= throwSoundMinSpeed)
             PlayCardHandlingSound(cardThrowSound);
-        throwSequence++;
-        previousCardPosition = cardThrow.Position;
-        previousCardAngle = cardThrow.CardRect.localEulerAngles.z;
-        flightEndTime = Time.time + cardFlightSeconds;
-        slowTime = 0f;
-        if (selectedSuit == Suit.Diamond && serialStacks > 0)
-            cardThrow.MultiplySpeed(Mathf.Pow(GetCrealSpeedMultiplier(), serialStacks));
+        slot.ThrowSequence++;
+        slot.PreviousPosition = slot.Controller.Position;
+        slot.PreviousAngle = slot.Controller.CardRect.localEulerAngles.z;
+        slot.FlightEndTime = Time.time + cardFlightSeconds;
+        slot.SlowTime = 0f;
+        if (slot.Suit == Suit.Diamond && slot.SerialStacks > 0)
+            slot.Controller.MultiplySpeed(Mathf.Pow(GetCrealSpeedMultiplier(), slot.SerialStacks));
     }
 
-    private void OnGrabbed()
+    private void OnGrabbed(CardSlot slot)
     {
+        if (replacementSlot != null) SetReplacementSlot(null);
         PlayCardHandlingSound(cardGrabSound);
-        combo = 0;
-        wallBounces = 0;
-        ShowCombo();
+        slot.Combo = 0;
+        slot.WallBounces = 0;
+        ShowCombo(slot);
         selectedDescriptionUntil = 0f;
         HidePassiveDescription();
     }
@@ -601,49 +628,49 @@ public sealed class CardDefenseGame : MonoBehaviour
         PlayCardHandlingSound(cardReleaseSound);
     }
 
-    private void OnWallBounced()
+    private void OnWallBounced(CardSlot slot)
     {
-        if (!cardThrow.IsFlying || gameOver) return;
-        wallBounces++;
-        throwSequence++;
+        if (!slot.Controller.IsFlying || gameOver) return;
+        slot.WallBounces++;
+        slot.ThrowSequence++;
         if (Time.unscaledTime >= nextBounceSoundTime)
         {
-            audioSource.pitch = 0.9f + Mathf.Min(wallBounces, 7) * 0.05f;
+            audioSource.pitch = 0.9f + Mathf.Min(slot.WallBounces, 7) * 0.05f;
             audioSource.PlayOneShot(bounceSound, bounceVolume * 0.65f);
             nextBounceSoundTime = Time.unscaledTime + 0.07f;
         }
-        if (wallBounces > 1)
-            ShowPopup("벽 반사 " + wallBounces + "회", cardThrow.Position, SuitColors[(int)Suit.Spade]);
-        if (selectedSuit == Suit.Club && wallBounces % 2 == 0)
+        if (slot.WallBounces > 1)
+            ShowPopup("벽 반사 " + slot.WallBounces + "회", slot.Controller.Position, SuitColors[(int)Suit.Spade]);
+        if (slot.Suit == Suit.Club && slot.WallBounces % 2 == 0)
         {
-            SpawnTaffyClones();
+            SpawnTaffyClones(slot);
             PlayAbilitySound(tapieAbilitySound);
         }
     }
 
-    private void SpawnTaffyClones()
+    private void SpawnTaffyClones(CardSlot slot)
     {
-        Vector2 rebound = cardThrow.Velocity;
+        Vector2 rebound = slot.Controller.Velocity;
         if (rebound.sqrMagnitude < 1f) return;
         int count = upgradeLevels[(int)Upgrade.Taffy] >= AbilityUnlockLevel ? 2 : 1;
         for (int i = 0; i < count; i++)
         {
-            float angle = count == 1 ? ((wallBounces / 2) % 2 == 0 ? -20f : 20f)
+            float angle = count == 1 ? ((slot.WallBounces / 2) % 2 == 0 ? -20f : 20f)
                 : (i == 0 ? -20f : 20f);
             Vector2 direction = Quaternion.Euler(0f, 0f, angle) * rebound.normalized;
             RectTransform rect = CreateRect("TAPIE Clone", effectLayer,
-                cardThrow.CardRect.rect.size, cardThrow.Position);
-            rect.localScale = cardThrow.CardRect.localScale;
-            rect.localRotation = cardThrow.CardRect.localRotation;
+                slot.Controller.CardRect.rect.size, slot.Controller.Position);
+            rect.localScale = slot.Controller.CardRect.localScale;
+            rect.localRotation = slot.Controller.CardRect.localRotation;
             Vector2 limit = GetCardCenterLimit(rect) - Vector2.one * 4f;
             limit = Vector2.Max(Vector2.zero, limit);
-            Vector2 start = cardThrow.Position + direction * 8f;
+            Vector2 start = slot.Controller.Position + direction * 8f;
             rect.anchoredPosition = new Vector2(
                 Mathf.Clamp(start.x, -limit.x, limit.x),
                 Mathf.Clamp(start.y, -limit.y, limit.y));
             Image image = rect.gameObject.AddComponent<Image>();
-            image.sprite = cardThrow.CardImage.sprite;
-            Color cardColor = cardThrow.CardImage.color;
+            image.sprite = slot.Controller.CardImage.sprite;
+            Color cardColor = slot.Controller.CardImage.color;
             image.color = new Color(cardColor.r, cardColor.g, cardColor.b, cardColor.a * 0.5f);
             image.preserveAspect = true;
             image.raycastTarget = false;
@@ -651,12 +678,14 @@ public sealed class CardDefenseGame : MonoBehaviour
             cloneCards.Add(new CloneCard
             {
                 Rect = rect,
-                Velocity = direction * Mathf.Max(300f, cardThrow.Speed) *
+                EnemyHitHalfSize = slot.Controller.EnemyHitHalfSize,
+                Velocity = direction * Mathf.Max(300f, rebound.magnitude) *
                     (1f + 0.04f * Mathf.Min(upgradeLevels[(int)Upgrade.Taffy], AbilityUnlockLevel)),
                 AttackPower = Mathf.Max(1, Mathf.CeilToInt(
                     (1 + upgradeLevels[(int)Upgrade.Damage]) * 0.5f)) +
                     Mathf.Max(0, upgradeLevels[(int)Upgrade.Taffy] - AbilityUnlockLevel),
-                FastHit = cardThrow.Speed >= cardThrow.TrailMinSpeed,
+                Owner = slot,
+                FastHit = slot.Controller.Speed >= slot.Controller.TrailMinSpeed,
                 SourceSuit = Suit.Club
             });
         }
@@ -670,7 +699,7 @@ public sealed class CardDefenseGame : MonoBehaviour
         Vector2 half = rect.rect.size * (rect.localScale.x * 0.5f);
         Vector2 extent = new Vector2(cosine * half.x + sine * half.y,
             sine * half.x + cosine * half.y);
-        return Vector2.Max(Vector2.zero, canvasRect.rect.size * 0.5f - extent);
+        return Vector2.Max(Vector2.zero, PlayField.rect.size * 0.5f - extent);
     }
 
     private void PlayAbilitySound(AudioClip clip, bool priority = false)
@@ -680,7 +709,7 @@ public sealed class CardDefenseGame : MonoBehaviour
         nextAbilitySoundTime = Time.unscaledTime + Mathf.Clamp(clip.length * 0.5f, 0.08f, 0.25f);
     }
 
-    private void PlayHitSound()
+    private void PlayHitSound(int combo)
     {
         if (Time.unscaledTime < nextHitSoundTime) return;
         audioSource.pitch = Mathf.Min(1.65f, 0.92f + combo * 0.075f);
@@ -693,27 +722,31 @@ public sealed class CardDefenseGame : MonoBehaviour
         if (clip != null) abilityAudioSource.PlayOneShot(clip, cardHandlingSoundVolume);
     }
 
-    private void UpdateFlight()
+    private void UpdateFlight(CardSlot slot)
     {
-        if (!cardThrow.IsFlying || cardThrow.IsDragging) return;
-        if (selectedSuit == Suit.Diamond) return;
-        slowTime = cardThrow.Speed < 55f ? slowTime + Time.deltaTime : 0f;
-        if (Time.time >= flightEndTime || slowTime >= 1.2f) PrepareCard();
+        if (!slot.Controller.IsFlying || slot.Controller.IsDragging) return;
+        if (slot.Suit == Suit.Diamond) return;
+        slot.SlowTime = slot.Controller.Speed < 55f ? slot.SlowTime + Time.deltaTime : 0f;
+        if (Time.time >= slot.FlightEndTime || slot.SlowTime >= 1.2f) PrepareCard(slot);
     }
 
     private void BeginWave()
     {
         wave++;
+        ResetWaveTerrain();
+        StartFieldTransition();
         waveSpawned = 0;
         waveTarget = Mathf.Max(1, Mathf.RoundToInt(Mathf.Min(maximumEnemiesPerWave,
             firstWaveEnemyCount * Mathf.Pow(waveEnemyCountMultiplier, wave - 1))));
         nextSpawnTime = Time.time + 1f;
         nextWaveTime = 0f;
-        ShowPopup("웨이브 " + wave, new Vector2(0f, canvasRect.rect.height * 0.22f), Color.black);
+        if (arenaExpansion == null || targetArenaScale == 1f)
+            ShowPopup("웨이브 " + wave, new Vector2(0f, PlayField.rect.height * 0.22f), Color.black);
     }
 
     private void UpdateSpawning()
     {
+        if (arenaExpansion != null) return;
         if (waveSpawned < waveTarget && enemies.Count < maximumAliveEnemies &&
             Time.time >= nextSpawnTime)
         {
@@ -733,43 +766,47 @@ public sealed class CardDefenseGame : MonoBehaviour
     {
         EnemyKind kind = wave % 5 == 0 && waveSpawned == waveTarget - 1 ? EnemyKind.Boss
             : wave >= 3 && waveSpawned % 7 == 6 ? EnemyKind.Tank
+            : wave >= 4 && waveSpawned % 6 == 4 ? EnemyKind.RocketJaemin
             : wave >= 2 && waveSpawned % 4 == 3 ? EnemyKind.Runner : EnemyKind.Basic;
         float radius = kind == EnemyKind.Boss ? 64f : kind == EnemyKind.Tank ? 38f
             : kind == EnemyKind.Runner ? 26f : 29f;
         float speed = (kind == EnemyKind.Boss ? 18f : kind == EnemyKind.Runner ? 75f
-            : kind == EnemyKind.Tank ? 31f : 52f)
+            : kind == EnemyKind.Tank ? 31f : kind == EnemyKind.RocketJaemin ? 46f : 52f)
             * Mathf.Min(maximumEnemySpeedMultiplier,
                 Mathf.Pow(waveEnemySpeedMultiplier, wave - 1));
         Color color = kind == EnemyKind.Boss ? new Color(1f, 0.56f, 0.25f)
             : kind == EnemyKind.Tank ? new Color(0.72f, 0.39f, 1f)
             : kind == EnemyKind.Runner ? new Color(1f, 0.77f, 0.31f)
+            : kind == EnemyKind.RocketJaemin ? new Color(0.35f, 0.68f, 1f)
             : new Color(1f, 0.42f, 0.43f);
         RectTransform rect = CreateRect(kind.ToString() + " Enemy", enemyLayer,
             new Vector2(radius * 2f, radius * 2f), Vector2.zero);
-        float halfW = canvasRect.rect.width * 0.5f - radius;
-        float halfH = canvasRect.rect.height * 0.5f - radius;
+        float halfW = PlayField.rect.width * 0.5f - radius;
+        float halfH = PlayField.rect.height * 0.5f - radius;
         int side = UnityEngine.Random.Range(0, 4);
         rect.anchoredPosition = side == 0 ? new Vector2(-halfW, UnityEngine.Random.Range(-halfH, halfH))
             : side == 1 ? new Vector2(halfW, UnityEngine.Random.Range(-halfH, halfH))
             : side == 2 ? new Vector2(UnityEngine.Random.Range(-halfW, halfW), -halfH)
             : new Vector2(UnityEngine.Random.Range(-halfW, halfW), halfH);
         Image image = rect.gameObject.AddComponent<Image>();
-        Sprite enemySprite = IsClassicTheme ? uiSprite
+        bool rocket = kind == EnemyKind.RocketJaemin;
+        bool useClassicEnemy = IsClassicTheme && !rocket;
+        Sprite enemySprite = rocket ? rocketJaeminSprite : useClassicEnemy ? uiSprite
             : kind == EnemyKind.Boss || kind == EnemyKind.Tank ? tankEnemySprite
             : kind == EnemyKind.Runner ? runnerEnemySprite : basicEnemySprite;
         image.sprite = enemySprite;
-        image.color = IsClassicTheme || kind == EnemyKind.Boss || enemySprite == null
+        image.color = useClassicEnemy || kind == EnemyKind.Boss || enemySprite == null
             ? color : Color.white;
-        image.preserveAspect = !IsClassicTheme && enemySprite != null;
+        image.preserveAspect = !useClassicEnemy && enemySprite != null;
         image.raycastTarget = false;
-        if (IsClassicTheme)
+        if (useClassicEnemy)
         {
             image.type = Image.Type.Sliced;
             image.pixelsPerUnitMultiplier = 0.75f;
         }
-        if (IsClassicTheme || enemySprite == null)
+        if (useClassicEnemy || enemySprite == null)
         {
-            string glyphText = IsClassicTheme
+            string glyphText = rocket ? "R" : IsClassicTheme
                 ? kind == EnemyKind.Boss ? "보스" : kind == EnemyKind.Tank ? "방"
                     : kind == EnemyKind.Runner ? "속" : "적"
                 : kind == EnemyKind.Boss ? "BOSS" : kind == EnemyKind.Tank ? "강"
@@ -784,6 +821,7 @@ public sealed class CardDefenseGame : MonoBehaviour
             : Mathf.Max(1, Mathf.CeilToInt(Mathf.Min(maximumEnemyHealth,
                 (kind == EnemyKind.Tank ? 3 : 1) *
                 Mathf.Pow(waveEnemyHealthMultiplier, Mathf.Max(0, wave - 3)))));
+        if (cardSlots.Count == 2) maxHealth = GetTwoCardEnemyHealth(maxHealth);
         RectTransform healthBar = CreateRect("Health Bar", rect,
             new Vector2(radius * 1.6f, 8f), new Vector2(0f, radius + 12f));
         Image healthBackground = healthBar.gameObject.AddComponent<Image>();
@@ -829,13 +867,15 @@ public sealed class CardDefenseGame : MonoBehaviour
                 enemy.VulnerabilityBonusRemainder = 0f;
                 enemy.VulnerabilityText.gameObject.SetActive(false);
             }
-            Vector2 pos = enemy.Rect.anchoredPosition;
-            Vector2 step = -pos.normalized * enemy.Speed * Time.deltaTime;
-            pos += step;
+            Vector2 start = enemy.Rect.anchoredPosition;
+            if (enemy.Kind == EnemyKind.RocketJaemin && UpdateRocketDodge(enemy, start)) continue;
+            float move = enemy.Speed * waveTerrain.SpeedAt(start) * Time.deltaTime;
+            Vector2 pos = Vector2.MoveTowards(start, waveTerrain.EnemyGoal(start, enemy.Radius), move);
             bool pulled = false;
-            if (selectedSuit == Suit.Heart && cardThrow.IsFlying && !cardThrow.IsDragging)
+            CardSlot heart = FindFlyingHeart(pos);
+            if (heart != null)
             {
-                Vector2 towardCard = cardThrow.Position - pos;
+                Vector2 towardCard = heart.Controller.Position - pos;
                 float distance = towardCard.magnitude;
                 float pullRadius = pharahPullRadius *
                     (enemy.PharahLatched ? pharahLatchedRadiusMultiplier : 1f);
@@ -855,7 +895,7 @@ public sealed class CardDefenseGame : MonoBehaviour
                     enemy.PullParticleTimer -= Time.deltaTime;
                     if (enemy.PullParticleTimer <= 0f)
                     {
-                        SpawnGravityMote(enemy);
+                        SpawnGravityMote(enemy, heart);
                         enemy.PullParticleTimer = Random.Range(0.075f, 0.12f);
                     }
                     pulled = true;
@@ -866,11 +906,11 @@ public sealed class CardDefenseGame : MonoBehaviour
             {
                 pos += enemy.KnockbackVelocity * Time.deltaTime;
                 enemy.KnockbackVelocity *= Mathf.Exp(-3f * Time.deltaTime);
-                Vector2 limit = canvasRect.rect.size * 0.5f - Vector2.one * enemy.Radius;
+                Vector2 limit = PlayField.rect.size * 0.5f - Vector2.one * enemy.Radius;
                 pos = new Vector2(Mathf.Clamp(pos.x, -limit.x, limit.x),
                     Mathf.Clamp(pos.y, -limit.y, limit.y));
             }
-            enemy.Rect.anchoredPosition = pos;
+            enemy.Rect.anchoredPosition = waveTerrain.MoveEnemy(start, pos, enemy.Radius);
             if (enemy.Rect.anchoredPosition.magnitude > 58f) continue;
             if (!debugInvincible)
             {
@@ -889,16 +929,95 @@ public sealed class CardDefenseGame : MonoBehaviour
         }
     }
 
-    private void TriggerParaBurst()
+    private bool UpdateRocketDodge(Enemy enemy, Vector2 position)
     {
-        Vector2 origin = cardThrow.Position;
-        float radius = Mathf.Max(1f, canvasRect.rect.size.magnitude);
+        if (!enemy.RocketDashTarget.HasValue)
+        {
+            if (enemy.RocketDodged || position.sqrMagnitude <= 58f * 58f ||
+                !TryFindRocketThreat(enemy, position, out Vector2 cardPosition, out Vector2 cardDirection))
+                return false;
+
+            Vector2 outward = position.normalized;
+            Vector2 direction = RocketEscapeDirection(outward, position - cardPosition, cardDirection);
+            Vector2 target = GetRocketDashTarget(position, direction, enemy.Radius);
+            if (Vector2.Dot(target - position, outward) < 22f)
+            {
+                // A nearby wall can block the preferred side. Try the other outward diagonal.
+                direction = outward * (2f * Vector2.Dot(outward, direction)) - direction;
+                target = GetRocketDashTarget(position, direction, enemy.Radius);
+                if (Vector2.Dot(target - position, outward) < 22f) return false;
+            }
+
+            enemy.RocketDodged = true;
+            enemy.RocketDashTarget = target;
+            enemy.KnockbackVelocity = Vector2.zero;
+            enemy.PullParticleTimer = 0f;
+            Color exhaust = new Color(0.31f, 0.74f, 1f);
+            StartCoroutine(Burst(position, exhaust));
+            ShowPopup("회피!", position + Vector2.up * 28f, exhaust);
+        }
+
+        Vector2 goal = enemy.RocketDashTarget.Value;
+        Vector2 next = Vector2.MoveTowards(position, goal, 850f * waveTerrain.SpeedAt(position) * Time.deltaTime);
+        Vector2 moved = waveTerrain.MoveEnemy(position, next, enemy.Radius);
+        enemy.Rect.anchoredPosition = moved;
+        if ((moved - goal).sqrMagnitude < 1f || (moved - next).sqrMagnitude > 1f)
+            enemy.RocketDashTarget = null;
+        return true;
+    }
+
+    private static Vector2 RocketEscapeDirection(Vector2 outward, Vector2 relativeToCard, Vector2 cardDirection)
+    {
+        Vector2 tangent = new Vector2(-outward.y, outward.x);
+        Vector2 side = new Vector2(-cardDirection.y, cardDirection.x);
+        float sign = Vector2.Dot(relativeToCard, side) * Vector2.Dot(tangent, side) < 0f ? -1f : 1f;
+        float sidestep = Mathf.Abs(Vector2.Dot(outward, cardDirection)) > 0.8f ? 0.75f : 0.25f;
+        return (outward + tangent * (sign * sidestep)).normalized;
+    }
+
+    private Vector2 GetRocketDashTarget(Vector2 position, Vector2 direction, float radius)
+    {
+        Vector2 limit = Vector2.Max(Vector2.zero, PlayField.rect.size * 0.5f - Vector2.one * radius);
+        Vector2 target = position + direction * 145f;
+        target = new Vector2(Mathf.Clamp(target.x, -limit.x, limit.x), Mathf.Clamp(target.y, -limit.y, limit.y));
+        return waveTerrain.MoveEnemy(position, target, radius);
+    }
+
+    private bool TryFindRocketThreat(Enemy enemy, Vector2 position, out Vector2 cardPosition,
+        out Vector2 cardDirection)
+    {
+        foreach (CardSlot slot in cardSlots)
+        {
+            CanvasCardThrow controller = slot.Controller;
+            if (!controller.IsFlying || controller.IsDragging || controller.Speed < 65f) continue;
+            Vector2 start = controller.Position;
+            Vector2 end = waveTerrain.AdvanceCard(start, controller.Velocity, 0.18f);
+            waveTerrain.TryCardWall(controller.CardRect, 0f, start, end, out end, out _, out _, out _);
+            Vector2 travel = end - start;
+            if (Vector2.Dot(travel, controller.Velocity) <= 0f) continue;
+            float radius = enemy.Radius + controller.EnemyHitHalfSize.magnitude;
+            if (!IsRocketThreat(start, end, position, radius)) continue;
+            cardPosition = start;
+            cardDirection = travel.normalized;
+            return true;
+        }
+        cardPosition = cardDirection = Vector2.zero;
+        return false;
+    }
+
+    private static bool IsRocketThreat(Vector2 start, Vector2 end, Vector2 target, float radius) =>
+        Vector2.Dot(target - start, end - start) > 0f && SegmentTouchesCircle(start, end, target, radius);
+
+    private void TriggerParaBurst(CardSlot slot)
+    {
+        Vector2 origin = slot.Controller.Position;
+        float radius = Mathf.Max(1f, Mathf.Min(PlayField.rect.width, PlayField.rect.height) * 0.4f);
         int maxDamage = GetParaBurstMaxDamage();
         PlayAbilitySound(paraBurstSound != null ? paraBurstSound : anaAbilitySound, true);
         Shake(18f, 0.2f);
         ShowPopup(GetSuitDisplayName(Suit.Heart) + " 폭발!", origin,
             SuitColors[(int)Suit.Heart]);
-        StartCoroutine(ShowParaShockwave(origin, radius, maxDamage));
+        StartCoroutine(ShowParaShockwave(origin, radius, maxDamage, slot));
     }
 
     private int GetParaBurstMaxDamage()
@@ -921,11 +1040,11 @@ public sealed class CardDefenseGame : MonoBehaviour
         }
     }
 
-    private void SpawnGravityMote(Enemy enemy)
+    private void SpawnGravityMote(Enemy enemy, CardSlot owner)
     {
         GravityMote mote = gravityMotes[nextGravityMote];
         nextGravityMote = (nextGravityMote + 1) % gravityMotes.Length;
-        Vector2 center = canvasRect.InverseTransformPoint(enemy.Rect.position);
+        Vector2 center = PlayField.InverseTransformPoint(enemy.Rect.position);
         Vector2 direction = Random.insideUnitCircle.normalized;
         if (direction.sqrMagnitude < 0.01f) direction = Vector2.right;
         mote.Rect.anchoredPosition = center + direction * Random.Range(enemy.Radius + 4f, enemy.Radius + 22f);
@@ -934,23 +1053,23 @@ public sealed class CardDefenseGame : MonoBehaviour
         mote.Rect.localRotation = Quaternion.Euler(0f, 0f, Random.Range(-25f, 25f));
         mote.Image.color = new Color(0.7f, 0.35f, 1f, 0.95f);
         mote.Age = 0f;
+        mote.Owner = owner;
         mote.Rect.gameObject.SetActive(true);
     }
 
     private void UpdateGravityMotes()
     {
-        bool active = selectedSuit == Suit.Heart && cardThrow.IsFlying && !cardThrow.IsDragging;
         for (int i = 0; i < gravityMotes.Length; i++)
         {
             GravityMote mote = gravityMotes[i];
             if (!mote.Rect.gameObject.activeSelf) continue;
-            if (!active)
+            if (!IsFlyingHeart(mote.Owner))
             {
                 mote.Rect.gameObject.SetActive(false);
                 continue;
             }
             mote.Age += Time.deltaTime;
-            Vector2 target = cardThrow.Position;
+            Vector2 target = mote.Owner.Controller.Position;
             mote.Rect.anchoredPosition = Vector2.MoveTowards(mote.Rect.anchoredPosition,
                 target, (280f + mote.Age * 900f) * Time.deltaTime);
             float remaining = Mathf.Clamp01(1f - mote.Age / 0.7f);
@@ -961,63 +1080,61 @@ public sealed class CardDefenseGame : MonoBehaviour
         }
     }
 
-    private void ClearGravityMotes()
+    private void ClearGravityMotes(CardSlot owner = null)
     {
         for (int i = 0; i < gravityMotes.Length; i++)
-            if (gravityMotes[i] != null) gravityMotes[i].Rect.gameObject.SetActive(false);
+            if (gravityMotes[i] != null && (owner == null || gravityMotes[i].Owner == owner)) gravityMotes[i].Rect.gameObject.SetActive(false);
     }
 
-    private void CheckCardHits()
+    private void CheckCardHits(CardSlot slot)
     {
-        Vector2 currentPosition = cardThrow.Position;
-        float currentAngle = cardThrow.CardRect.localEulerAngles.z;
-        if (!cardThrow.IsFlying || cardThrow.IsDragging)
+        Vector2 currentPosition = slot.Controller.Position;
+        float currentAngle = slot.Controller.CardRect.localEulerAngles.z;
+        if (!slot.Controller.IsFlying || slot.Controller.IsDragging)
         {
-            previousCardPosition = currentPosition;
-            previousCardAngle = currentAngle;
+            slot.PreviousPosition = currentPosition;
+            slot.PreviousAngle = currentAngle;
             return;
         }
-        Vector2 halfSize = Vector2.Scale(cardThrow.CardRect.rect.size * 0.5f,
-            cardThrow.CardRect.localScale);
+        Vector2 halfSize = slot.Controller.EnemyHitHalfSize;
+        int enemyCount = enemies.Count;
         for (int i = enemies.Count - 1; i >= 0; i--)
         {
             Enemy enemy = enemies[i];
-            if (enemy.LastHitThrow == throwSequence) continue;
-            Vector2 visibleEnemyPosition = canvasRect.InverseTransformPoint(enemy.Rect.position);
-            if (!SweptCardTouchesEnemy(previousCardPosition, currentPosition,
-                previousCardAngle, currentAngle, halfSize, visibleEnemyPosition, enemy.Radius)) continue;
-            enemy.LastHitThrow = throwSequence;
+            if (enemy.LastHitThrow[slot.Index] == slot.ThrowSequence) continue;
+            Vector2 visibleEnemyPosition = PlayField.InverseTransformPoint(enemy.Rect.position);
+            if (!SweptCardTouchesEnemy(slot.PreviousPosition, currentPosition,
+                slot.PreviousAngle, currentAngle, halfSize, visibleEnemyPosition, enemy.Radius)) continue;
+            enemy.LastHitThrow[slot.Index] = slot.ThrowSequence;
             int attackPower = 1 + upgradeLevels[(int)Upgrade.Damage];
-            if (selectedSuit == Suit.Diamond &&
+            if (slot.Suit == Suit.Diamond &&
                 upgradeLevels[(int)Upgrade.Creal] >= AbilityUnlockLevel)
             {
                 int bonusLevel = upgradeLevels[(int)Upgrade.Creal] - AbilityUnlockLevel;
-                attackPower += Mathf.FloorToInt(cardThrow.Speed / 400f *
+                attackPower += Mathf.FloorToInt(slot.Controller.Speed / 400f *
                     (1f + 0.1f * bonusLevel));
             }
             bool killed = DamageEnemy(enemy, GetCardHitDamage(enemy, attackPower,
-                cardThrow.Speed >= cardThrow.TrailMinSpeed), selectedSuit);
-            if (!killed && selectedSuit == Suit.Diamond) ApplyCrealVulnerability(enemy);
-            combo++;
-            score += 100 + Mathf.Min(combo, 20) * 10;
-            PlayHitSound();
-            Shake(12f + Mathf.Min(combo, 10), 0.16f);
-            if (hitPause == null) hitPause = StartCoroutine(HitPause());
-            RegisterCrealHit();
-            RegisterCardHit();
-            ShowPopup(killed ? (combo > 1 ? "콤보 " + combo + "회" : "명중!") : "타격",
+                slot.Controller.Speed >= slot.Controller.TrailMinSpeed), slot.Suit);
+            if (!killed && slot.Suit == Suit.Diamond) ApplyCrealVulnerability(enemy);
+            RegisterCombo(slot);
+            PlayHitSound(slot.Combo);
+            Shake(12f + Mathf.Min(slot.Combo, 10), 0.16f);
+            TryHitPause(enemyCount);
+            RegisterCrealHit(slot);
+            RegisterCardHit(slot);
+            ShowPopup(killed ? (slot.Combo > 1 ? "콤보 " + slot.Combo + "회" : "명중!") : "타격",
                 enemy.Rect.anchoredPosition, Color.black);
-            ShowCombo();
-            flightEndTime = Mathf.Min(Time.time + 9f, flightEndTime + 0.5f);
-            if (killed) DefeatEnemy(i);
+            slot.FlightEndTime = Mathf.Min(Time.time + 9f, slot.FlightEndTime + 0.5f);
+            if (killed) DefeatEnemy(i, slot);
         }
-        if (paraBurstReady)
+        if (slot.ParaBurstReady)
         {
-            paraBurstReady = false;
-            TriggerParaBurst();
+            slot.ParaBurstReady = false;
+            TriggerParaBurst(slot);
         }
-        previousCardPosition = currentPosition;
-        previousCardAngle = currentAngle;
+        slot.PreviousPosition = currentPosition;
+        slot.PreviousAngle = currentAngle;
     }
 
     private static int GetCardHitDamage(Enemy enemy, int attackPower, bool fastHit)
@@ -1033,53 +1150,69 @@ public sealed class CardDefenseGame : MonoBehaviour
             CloneCard clone = cloneCards[j];
             Vector2 start = clone.Rect.anchoredPosition;
             float startAngle = clone.Rect.localEulerAngles.z;
-            Vector2 end = start + clone.Velocity * dt;
-            clone.Rect.Rotate(0f, 0f, 700f * dt);
+            Vector2 end = waveTerrain.AdvanceCard(start, clone.Velocity, dt);
+            if (clone.WallLayoutVersion != waveTerrain.LayoutVersion)
+            {
+                clone.WallsToClear = 0;
+                clone.WallLayoutVersion = waveTerrain.LayoutVersion;
+            }
+            bool hitWall = waveTerrain.ResolveFlyingCardWall(clone.Rect, 700f * dt, start, end,
+                clone.Velocity, ref clone.WallsToClear, out end, out Vector2 normal, out int wallIndex, out float turn);
+            clone.Rect.Rotate(0f, 0f, turn);
             float endAngle = clone.Rect.localEulerAngles.z;
             Vector2 limit = GetCardCenterLimit(clone.Rect);
             bool bounced = false;
-            if (clone.WallBounces < MaxCloneWallBounces &&
-                (end.x <= -limit.x && clone.Velocity.x < 0f ||
-                 end.x >= limit.x && clone.Velocity.x > 0f))
+            bool spent = false;
+            if (hitWall && Vector2.Dot(clone.Velocity, normal) < 0f)
             {
-                end.x = Mathf.Clamp(end.x, -limit.x, limit.x);
-                clone.Velocity.x = -clone.Velocity.x;
+                spent = clone.WallBounces >= MaxCloneWallBounces;
+                clone.Velocity = Vector2.Reflect(clone.Velocity, normal);
                 clone.WallBounces++;
+                waveTerrain.RegisterWallHit(wallIndex);
                 bounced = true;
             }
-            if (clone.WallBounces < MaxCloneWallBounces &&
-                (end.y <= -limit.y && clone.Velocity.y < 0f ||
-                 end.y >= limit.y && clone.Velocity.y > 0f))
+            if (clone.WallBounces < MaxCloneWallBounces)
             {
-                end.y = Mathf.Clamp(end.y, -limit.y, limit.y);
-                clone.Velocity.y = -clone.Velocity.y;
-                clone.WallBounces++;
-                bounced = true;
+                bool hitX = Mathf.Abs(end.x) >= limit.x && end.x * clone.Velocity.x > 0f;
+                bool hitY = Mathf.Abs(end.y) >= limit.y && end.y * clone.Velocity.y > 0f;
+                if (hitX)
+                {
+                    end.x = Mathf.Clamp(end.x, -limit.x, limit.x);
+                    clone.Velocity.x = -clone.Velocity.x;
+                }
+                if (hitY)
+                {
+                    end.y = Mathf.Clamp(end.y, -limit.y, limit.y);
+                    clone.Velocity.y = -clone.Velocity.y;
+                }
+                if (hitX || hitY)
+                {
+                    clone.WallBounces++;
+                    bounced = true;
+                }
             }
             if (bounced) clone.HitEnemies.Clear();
             clone.Rect.anchoredPosition = end;
-            Vector2 halfSize = Vector2.Scale(clone.Rect.rect.size * 0.5f,
-                clone.Rect.localScale);
+            if (clone.WallsToClear != 0)
+                clone.WallsToClear &= waveTerrain.GetOverlappingWalls(clone.Rect, end);
             for (int i = enemies.Count - 1; i >= 0; i--)
             {
                 Enemy enemy = enemies[i];
                 if (clone.HitEnemies.Contains(enemy)) continue;
-                Vector2 enemyPosition = canvasRect.InverseTransformPoint(enemy.Rect.position);
+                Vector2 enemyPosition = PlayField.InverseTransformPoint(enemy.Rect.position);
                 if (!SweptCardTouchesEnemy(start, end, startAngle, endAngle,
-                    halfSize, enemyPosition, enemy.Radius)) continue;
+                    clone.EnemyHitHalfSize, enemyPosition, enemy.Radius)) continue;
                 clone.HitEnemies.Add(enemy);
                 bool killed = DamageEnemy(enemy,
                     GetCardHitDamage(enemy, clone.AttackPower, clone.FastHit), clone.SourceSuit);
-                combo++;
-                score += 100 + Mathf.Min(combo, 20) * 10;
-                PlayHitSound();
+                RegisterCombo(clone.Owner);
+                PlayHitSound(clone.Owner.Combo);
                 ShowPopup(killed ? "명중!" : "타격", enemy.Rect.anchoredPosition, Color.black);
-                ShowCombo();
-                if (killed) DefeatEnemy(i);
+                if (killed) DefeatEnemy(i, clone.Owner);
             }
-            Vector2 halfCanvas = canvasRect.rect.size * 0.5f;
+            Vector2 halfCanvas = PlayField.rect.size * 0.5f;
             Vector2 outerLimit = halfCanvas * 2f - limit;
-            if (Mathf.Abs(end.x) < outerLimit.x && Mathf.Abs(end.y) < outerLimit.y) continue;
+            if (!spent && Mathf.Abs(end.x) < outerLimit.x && Mathf.Abs(end.y) < outerLimit.y) continue;
             Destroy(clone.Rect.gameObject);
             cloneCards.RemoveAt(j);
         }
@@ -1107,12 +1240,17 @@ public sealed class CardDefenseGame : MonoBehaviour
         enemy.Health = Mathf.Max(0, enemy.Health - damage);
         suitDamage[(int)sourceSuit] += dealtDamage;
         UpdateDamageHud();
+        UpdateEnemyHealthBar(enemy);
+        return enemy.Health == 0;
+    }
+
+    private static void UpdateEnemyHealthBar(Enemy enemy)
+    {
         float healthFraction = enemy.Health / (float)enemy.MaxHealth;
         enemy.HealthFill.sizeDelta = new Vector2(
             (enemy.Radius * 1.6f - 4f) * healthFraction, 4f);
         enemy.HealthFill.GetComponent<Image>().color = Color.Lerp(
             new Color(1f, 0.35f, 0.36f), new Color(0.42f, 0.95f, 0.55f), healthFraction);
-        return enemy.Health == 0;
     }
 
     private void ApplyCrealVulnerability(Enemy enemy)
@@ -1128,15 +1266,15 @@ public sealed class CardDefenseGame : MonoBehaviour
         enemy.VulnerabilityText.gameObject.SetActive(true);
     }
 
-    private void DefeatEnemy(int index)
+    private void DefeatEnemy(int index, CardSlot slot)
     {
         Enemy enemy = enemies[index];
         Vector2 position = enemy.Rect.anchoredPosition;
         StartCoroutine(Burst(position, enemy.Image.color));
         int comboBonus = Mathf.Min(maxComboBonusCoins,
-            Mathf.Max(0, combo - 1) / Mathf.Max(1, comboHitsPerBonusCoin));
+            Mathf.Max(0, slot.Combo - 1) / Mathf.Max(1, comboHitsPerBonusCoin));
         int bounceBonus = Mathf.Min(maxBounceBonusCoins,
-            wallBounces / Mathf.Max(1, wallBouncesPerBonusCoin));
+            slot.WallBounces / Mathf.Max(1, wallBouncesPerBonusCoin));
         int earnedCoins = Mathf.Max(1, baseCoinsPerKill) + comboBonus + bounceBonus;
         AddCoins(earnedCoins);
         ShowPopup("코인 +" + earnedCoins, position + new Vector2(0f, 40f),
@@ -1146,40 +1284,42 @@ public sealed class CardDefenseGame : MonoBehaviour
 
     }
 
-    private void RegisterCardHit()
+    private void RegisterCardHit(CardSlot slot)
     {
-        if (selectedSuit == Suit.Heart &&
+        if (slot.Suit == Suit.Heart &&
             upgradeLevels[(int)Upgrade.Pharah] >= AbilityUnlockLevel)
         {
-            paraHitCount++;
-            if (paraHitCount >= Mathf.Max(1, paraHitsPerBurst))
+            slot.ParaHits++;
+            if (slot.ParaHits >= Mathf.Max(1, paraHitsPerBurst))
             {
-                paraHitCount = 0;
-                paraBurstReady = true;
+                slot.ParaHits = 0;
+                slot.ParaBurstReady = true;
             }
         }
-        else if (selectedSuit == Suit.Spade)
+        else if (slot.Suit == Suit.Spade)
         {
-            anaHitCount++;
-            if (anaHitCount < Mathf.Max(1, anaHitsPerBurst)) return;
-            anaHitCount = 0;
-            SpawnAnaMiniCards(cardThrow.Position);
+            slot.AnaHits++;
+            if (slot.AnaHits < Mathf.Max(1, anaHitsPerBurst)) return;
+            slot.AnaHits = 0;
+            SpawnAnaMiniCards(slot);
             PlayAbilitySound(anaAbilitySound);
-            ShowPopup("폭발!", cardThrow.Position, SuitColors[(int)Suit.Spade]);
+            ShowPopup("폭발!", slot.Controller.Position, SuitColors[(int)Suit.Spade]);
         }
     }
 
-    private static void AddCardOutline(Image image)
+    private void AddCardOutline(Image image)
     {
         Outline outline = image.GetComponent<Outline>();
         if (outline == null) outline = image.gameObject.AddComponent<Outline>();
         outline.effectColor = new Color(0.08f, 0.09f, 0.12f, 0.9f);
-        outline.effectDistance = new Vector2(2.5f, -2.5f);
+        float distance = IsClassicTheme ? 2.5f : 0.65f;
+        outline.effectDistance = new Vector2(distance, -distance);
         outline.useGraphicAlpha = true;
     }
 
-    private void SpawnAnaMiniCards(Vector2 origin)
+    private void SpawnAnaMiniCards(CardSlot slot)
     {
+        Vector2 origin = slot.Controller.Position;
         int count = upgradeLevels[(int)Upgrade.Ana] >= AbilityUnlockLevel
             ? 8 : Mathf.Max(1, anaMiniCardCount);
         for (int i = 0; i < count; i++)
@@ -1190,13 +1330,13 @@ public sealed class CardDefenseGame : MonoBehaviour
             RectTransform rect = CreateRect("Ana Mini Card", effectLayer,
                 new Vector2(30f, 42f) * sizeMultiplier, origin);
             Image image = rect.gameObject.AddComponent<Image>();
-            image.sprite = selectedCardSprite;
+            image.sprite = slot.Sprite;
             image.preserveAspect = true;
             image.raycastTarget = false;
             AddCardOutline(image);
             rect.localRotation = Quaternion.Euler(0f, 0f, angle * Mathf.Rad2Deg - 90f);
             miniCards.Add(new MiniCard { Rect = rect, Velocity = direction * anaMiniCardSpeed,
-                SourceSuit = Suit.Spade });
+                SourceSuit = Suit.Spade, Owner = slot });
         }
     }
 
@@ -1209,8 +1349,22 @@ public sealed class CardDefenseGame : MonoBehaviour
         {
             MiniCard mini = miniCards[j];
             Vector2 start = mini.Rect.anchoredPosition;
-            Vector2 end = start + mini.Velocity * dt;
+            Vector2 end = waveTerrain.AdvanceCard(start, mini.Velocity, dt);
+            if (mini.WallLayoutVersion != waveTerrain.LayoutVersion)
+            {
+                mini.WallsToClear = 0;
+                mini.WallLayoutVersion = waveTerrain.LayoutVersion;
+            }
+            if (waveTerrain.ResolveFlyingCardWall(mini.Rect, 0f, start, end, mini.Velocity,
+                    ref mini.WallsToClear, out end, out Vector2 normal, out int wallIndex, out _) &&
+                Vector2.Dot(mini.Velocity, normal) < 0f)
+            {
+                mini.Velocity = Vector2.Reflect(mini.Velocity, normal);
+                waveTerrain.RegisterWallHit(wallIndex);
+            }
             mini.Rect.anchoredPosition = end;
+            if (mini.WallsToClear != 0)
+                mini.WallsToClear &= waveTerrain.GetOverlappingWalls(mini.Rect, end);
             for (int i = enemies.Count - 1; i >= 0; i--)
             {
                 Enemy enemy = enemies[i];
@@ -1219,11 +1373,11 @@ public sealed class CardDefenseGame : MonoBehaviour
                     enemy.Radius + mini.Rect.rect.width * 0.5f)) continue;
                 mini.HitEnemies.Add(enemy);
                 score += 100;
-                if (DamageEnemy(enemy, miniDamage, mini.SourceSuit, true)) DefeatEnemy(i);
+                if (DamageEnemy(enemy, miniDamage, mini.SourceSuit, true)) DefeatEnemy(i, mini.Owner);
                 else ShowPopup("타격", enemy.Rect.anchoredPosition, Color.black);
             }
-            if (Mathf.Abs(end.x) < canvasRect.rect.width * 0.5f + 30f &&
-                Mathf.Abs(end.y) < canvasRect.rect.height * 0.5f + 30f) continue;
+            if (Mathf.Abs(end.x) < PlayField.rect.width * 0.5f + 30f &&
+                Mathf.Abs(end.y) < PlayField.rect.height * 0.5f + 30f) continue;
             Destroy(mini.Rect.gameObject);
             miniCards.RemoveAt(j);
         }
@@ -1238,14 +1392,14 @@ public sealed class CardDefenseGame : MonoBehaviour
         return (center - (start + travel * fraction)).sqrMagnitude <= radius * radius;
     }
 
-    private void RegisterCrealHit()
+    private void RegisterCrealHit(CardSlot slot)
     {
-        if (selectedSuit != Suit.Diamond) return;
-        serialStacks = Mathf.Min(Mathf.Max(1, serialMaxStacks), serialStacks + 1);
-        cardThrow.MultiplySpeed(GetCrealSpeedMultiplier());
+        if (slot.Suit != Suit.Diamond) return;
+        slot.SerialStacks = Mathf.Min(Mathf.Max(1, serialMaxStacks), slot.SerialStacks + 1);
+        slot.Controller.MultiplySpeed(GetCrealSpeedMultiplier());
         PlayAbilitySound(crealAbilitySound);
-        if (serialStacks % 3 == 0)
-            ShowPopup(GetSuitDisplayName(Suit.Diamond) + " " + serialStacks + "중첩", cardThrow.Position,
+        if (slot.SerialStacks % 3 == 0)
+            ShowPopup(GetSuitDisplayName(Suit.Diamond) + " " + slot.SerialStacks + "중첩", slot.Controller.Position,
                 SuitColors[(int)Suit.Diamond]);
     }
 
@@ -1291,16 +1445,10 @@ public sealed class CardDefenseGame : MonoBehaviour
         return (local - closest).sqrMagnitude <= enemyRadius * enemyRadius;
     }
 
-    private void ShowCombo()
-    {
-        comboText.text = combo >= 2 ? combo + " 콤보 " : "";
-        comboText.color = combo >= 5 ? new Color(1f, 0.80f, 0.25f) : Color.black;
-        comboText.transform.localScale = Vector3.one * (1f + Mathf.Min(combo, 10) * 0.04f);
-    }
-
     private void EndGame()
     {
         gameOver = true;
+        ClearWaveTerrain();
         ClearCloneCards();
         if (upgradeTab != null) upgradeTab.gameObject.SetActive(false);
         if (upgradePanel != null) upgradePanel.gameObject.SetActive(false);
@@ -1316,9 +1464,13 @@ public sealed class CardDefenseGame : MonoBehaviour
             suitCardImages[i].raycastTarget = false;
             suitButtons[i].interactable = false;
         }
-        cardThrow.enabled = false;
+        foreach (CardSlot slot in cardSlots) slot.Controller.enabled = false;
+        SetReplacementSlot(null);
         rulesText.gameObject.SetActive(false);
-        finalScoreText.text = "최종 점수  " + score;
+        UpdateBestScore();
+        SaveBestScore();
+        finalScoreText.text = "최종 점수  " + score.ToString("N0");
+        finalBestScoreText.text = "최고 점수  " + bestScore.ToString("N0");
         gameOverPanel.SetActive(true);
         waveText.text = "게임 오버  ·  웨이브 " + wave;
     }
@@ -1329,13 +1481,18 @@ public sealed class CardDefenseGame : MonoBehaviour
         finalScoreText = MakeText("", panel, 32, Color.white, TextAnchor.MiddleCenter);
         finalScoreText.gameObject.name = "Final Score";
         finalScoreText.rectTransform.sizeDelta = new Vector2(380f, 42f);
-        finalScoreText.rectTransform.anchoredPosition = new Vector2(0f, -20f);
-        restartButton.GetComponent<RectTransform>().anchoredPosition = new Vector2(0f, -80f);
+        finalScoreText.rectTransform.anchoredPosition = new Vector2(0f, -10f);
+        finalBestScoreText = MakeText("", panel, 23, new Color(1f, 0.83f, 0.38f), TextAnchor.MiddleCenter);
+        finalBestScoreText.gameObject.name = "Best Score";
+        finalBestScoreText.rectTransform.sizeDelta = new Vector2(380f, 30f);
+        finalBestScoreText.rectTransform.anchoredPosition = new Vector2(0f, -45f);
+        restartButton.GetComponent<RectTransform>().anchoredPosition = new Vector2(0f, -90f);
     }
 
     private void UpdateHud()
     {
-        statusText.text = "점수  " + score;
+        UpdateBestScore();
+        statusText.text = "점수  " + score.ToString("N0") + "    최고  " + bestScore.ToString("N0");
         waveText.text = "웨이브  " + wave + "     적  " + enemies.Count;
     }
 
@@ -1397,7 +1554,7 @@ public sealed class CardDefenseGame : MonoBehaviour
         for (int i = 0; i < enemies.Count; i++)
             Destroy(enemies[i].Rect.gameObject);
         enemies.Clear();
-        paraBurstReady = false;
+        foreach (CardSlot slot in cardSlots) slot.ParaBurstReady = false;
         ClearGravityMotes();
     }
 #endif
@@ -1486,19 +1643,19 @@ public sealed class CardDefenseGame : MonoBehaviour
         {
             "카드 피해량", "카드 속도", "카드 크기", GetSuitDisplayName(Suit.Spade),
             GetSuitDisplayName(Suit.Diamond), GetSuitDisplayName(Suit.Club),
-            GetSuitDisplayName(Suit.Heart)
+            GetSuitDisplayName(Suit.Heart), "카드 1개 추가 사용"
         };
         Color[] colors =
         {
             new Color(1f, 0.75f, 0.56f), new Color(0.93f, 0.49f, 0.82f),
             new Color(0.69f, 0.50f, 1f), new Color(0.49f, 0.66f, 1f),
             new Color(1f, 0.86f, 0.38f), new Color(0.53f, 0.88f, 0.43f),
-            new Color(0.43f, 0.88f, 0.87f)
+            new Color(0.43f, 0.88f, 0.87f), new Color(1f, 0.78f, 0.39f)
         };
         for (int i = 0; i < (int)Upgrade.Count; i++)
         {
             RectTransform row = CreateRect(names[i], panel,
-                new Vector2(380f, 34f), new Vector2(190f, 278f - i * 40f));
+                new Vector2(380f, 34f), new Vector2(190f, GetUpgradeRowY(i)));
             row.anchorMin = row.anchorMax = Vector2.zero;
             upgradeRows[i] = row;
             CanvasGroup group = row.gameObject.AddComponent<CanvasGroup>();
@@ -1560,15 +1717,19 @@ public sealed class CardDefenseGame : MonoBehaviour
         if (upgradePanel.gameObject.activeSelf != visible) upgradePanel.gameObject.SetActive(visible);
         for (int i = 0; i < upgradeRows.Length; i++)
         {
-            float delay = i * 0.055f;
+            if (!upgradeRows[i].gameObject.activeSelf) continue;
+            int order = i == (int)Upgrade.ExtraCard ? 0 : i + (upgradeRows[(int)Upgrade.ExtraCard].gameObject.activeSelf ? 1 : 0);
+            float delay = order * 0.055f;
             float progress = Mathf.Clamp01((skillTreeReveal - delay) / (1f - delay));
             float eased = 1f - Mathf.Pow(1f - progress, 3f);
             upgradeRows[i].anchoredPosition = new Vector2(
-                Mathf.Lerp(-220f, 190f, eased), 278f - i * 40f);
+                Mathf.Lerp(-220f, 190f, eased), GetUpgradeRowY(i));
             upgradeRowGroups[i].alpha = eased;
             upgradeRowGroups[i].blocksRaycasts = eased > 0.95f;
         }
     }
+
+    private static float GetUpgradeRowY(int index) => index == (int)Upgrade.ExtraCard ? 318f : 278f - index * 40f;
 
     private int GetUpgradeCost(int index)
     {
@@ -1602,6 +1763,11 @@ public sealed class CardDefenseGame : MonoBehaviour
         if (gameOver) return;
         int index = (int)upgrade;
         if (index < 0 || index >= (int)Upgrade.Count) return;
+        if (upgrade == Upgrade.ExtraCard)
+        {
+            BuySecondCard();
+            return;
+        }
         int maxLevel = IsAbilityUpgrade(upgrade) || AreBasicUpgradesAtLevelTen()
             ? MaxAbilityLevel : AbilityUnlockLevel;
         if (upgradeLevels[index] >= maxLevel) return;
@@ -1610,17 +1776,13 @@ public sealed class CardDefenseGame : MonoBehaviour
         upgradeLevels[index]++;
         totalUpgrades++;
         if (upgrade == Upgrade.Speed || upgrade == Upgrade.Size)
-        {
-            float handY = -canvasRect.rect.height * 0.31f;
-            cardThrow.Configure(1f + 0.08f * upgradeLevels[(int)Upgrade.Speed],
-                1f + 0.06f * upgradeLevels[(int)Upgrade.Size], handY);
-        }
+            ConfigureCard();
         if (IsAbilityUpgrade(upgrade))
             visiblePassiveSuit = -1;
         RefreshSkillTree();
         if (!basicUpgradesUnlocked && AreBasicUpgradesAtLevelTen())
             ShowPopup("일반 업그레이드 20레벨 개방!",
-                new Vector2(0f, canvasRect.rect.height * 0.18f), Color.white);
+                new Vector2(0f, PlayField.rect.height * 0.18f), Color.white);
         if (upgradeLevels[index] == AbilityUnlockLevel)
         {
             string unlockedName = upgrade == Upgrade.Ana ? GetSuitDisplayName(Suit.Spade)
@@ -1633,15 +1795,26 @@ public sealed class CardDefenseGame : MonoBehaviour
                     : upgrade == Upgrade.Pharah ? (int)Suit.Heart
                     : upgrade == Upgrade.Creal ? (int)Suit.Diamond : (int)Suit.Club;
                 ShowPopup(unlockedName + " 능력 개방!",
-                    new Vector2(0f, canvasRect.rect.height * 0.18f), SuitColors[suit]);
+                    new Vector2(0f, PlayField.rect.height * 0.18f), SuitColors[suit]);
             }
         }
     }
 
     private void RefreshSkillTree()
     {
+        bool extraCardOffered = CountMaxedMajors() >= 2;
+        upgradeRows[(int)Upgrade.ExtraCard].gameObject.SetActive(extraCardOffered);
+        upgradePanel.sizeDelta = new Vector2(380f, extraCardOffered ? 344f : 304f);
         for (int i = 0; i < (int)Upgrade.Count; i++)
         {
+            if (i == (int)Upgrade.ExtraCard)
+            {
+                bool bought = upgradeLevels[i] > 0;
+                upgradeLabels[i].text = bought ? "1/1" : "0/1";
+                upgradePrices[i].text = bought ? "개방" : "10,000 코인";
+                upgradeButtons[i].interactable = extraCardOffered && !bought && coins >= SecondCardCost;
+                continue;
+            }
             bool ability = IsAbilityUpgrade((Upgrade)i);
             int maxLevel = ability || AreBasicUpgradesAtLevelTen()
                 ? MaxAbilityLevel : AbilityUnlockLevel;
@@ -1680,7 +1853,7 @@ public sealed class CardDefenseGame : MonoBehaviour
                         "\n비행 중 주변 적을 끌어당김";
                     if (upgradeLevels[(int)Upgrade.Pharah] >= AbilityUnlockLevel)
                         passiveDescriptionText.text += "\n10레벨: 본 카드로 " + paraHitsPerBurst +
-                            "회 명중 시 폭발·밀치기\n11~20레벨: 폭발 피해 증가";
+                            "회 명중 시 주변 적 폭발·밀치기\n11~20레벨: 폭발 피해 증가";
                     break;
                 case Suit.Club:
                     passiveDescriptionText.text = GetSuitDisplayName(Suit.Club) +
@@ -1795,8 +1968,9 @@ public sealed class CardDefenseGame : MonoBehaviour
 
     private void UpdateAimEffect()
     {
-        bool aiming = !gameOver && cardThrow.IsDragging;
-        Time.timeScale = hitPauseActive || aiming ? aimTimeScale : 1f;
+        bool aiming = !gameOver && AnyCardDragging();
+        bool hitPaused = !gameOver && Time.unscaledTime < hitPauseUntil;
+        Time.timeScale = hitPaused || aiming ? aimTimeScale : 1f;
         if (aimDimmer == null) return;
         Color color = aimDimmer.color;
         color.a = Mathf.MoveTowards(color.a, aiming ? aimDimOpacity : 0f,
@@ -1843,23 +2017,25 @@ public sealed class CardDefenseGame : MonoBehaviour
         }
     }
 
-    private IEnumerator HitPause()
+    private void TryHitPause(int enemyCount)
     {
-        hitPauseActive = true;
-        yield return new WaitForSecondsRealtime(0.045f);
-        hitPauseActive = false;
-        hitPause = null;
+        float now = Time.unscaledTime;
+        if (enemyCount >= 18 || now < nextHitPauseTime) return;
+        float crowd = Mathf.InverseLerp(3f, 18f, enemyCount);
+        hitPauseUntil = now + Mathf.Lerp(0.04f, 0.018f, crowd);
+        nextHitPauseTime = now + Mathf.Lerp(0.13f, 0.5f, crowd);
     }
 
-    private IEnumerator Burst(Vector2 origin, Color color)
+    private IEnumerator Burst(Vector2 origin, Color color, RectTransform layer = null)
     {
+        if (layer == null) layer = effectLayer;
         const int count = 7;
         var pieces = new RectTransform[count];
         var images = new Image[count];
         var directions = new Vector2[count];
         for (int i = 0; i < count; i++)
         {
-            pieces[i] = CreateRect("Impact Spark", effectLayer, new Vector2(10f, 10f), origin);
+            pieces[i] = CreateRect("Impact Spark", layer, new Vector2(10f, 10f), origin);
             images[i] = pieces[i].gameObject.AddComponent<Image>();
             images[i].color = color;
             images[i].raycastTarget = false;
@@ -1867,7 +2043,7 @@ public sealed class CardDefenseGame : MonoBehaviour
             directions[i] = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
         }
         float age = 0f;
-        while (age < 0.3f)
+        while (age < 0.3f && layer != null && layer.gameObject.activeInHierarchy)
         {
             age += Time.unscaledDeltaTime;
             for (int i = 0; i < count; i++)
@@ -1877,10 +2053,11 @@ public sealed class CardDefenseGame : MonoBehaviour
             }
             yield return null;
         }
-        for (int i = 0; i < count; i++) Destroy(pieces[i].gameObject);
+        for (int i = 0; i < count; i++)
+            if (pieces[i] != null) Destroy(pieces[i].gameObject);
     }
 
-    private IEnumerator ShowParaShockwave(Vector2 origin, float radius, int maxDamage)
+    private IEnumerator ShowParaShockwave(Vector2 origin, float radius, int maxDamage, CardSlot slot)
     {
         if (paraShockwaveSprite == null)
         {
@@ -1908,8 +2085,8 @@ public sealed class CardDefenseGame : MonoBehaviour
         image.sprite = paraShockwaveSprite;
         image.raycastTarget = false;
         Color color = SuitColors[(int)Suit.Heart];
-        const float duration = 1.4f;
-        const float knockbackSpeed = 840f;
+        const float duration = 0.65f;
+        const float knockbackSpeed = 300f;
         int burstWave = wave;
         var hitEnemies = new HashSet<Enemy>();
         float elapsed = 0f;
@@ -1932,11 +2109,12 @@ public sealed class CardDefenseGame : MonoBehaviour
                     Mathf.Lerp(maxDamage, 1f, offset.magnitude / radius)));
                 if (DamageEnemy(enemy, damage, Suit.Heart))
                 {
-                    DefeatEnemy(i);
+                    DefeatEnemy(i, slot);
                     continue;
                 }
                 Vector2 direction = offset.sqrMagnitude > 1f ? offset.normalized : Vector2.up;
-                enemy.KnockbackVelocity += direction * knockbackSpeed;
+                enemy.KnockbackVelocity = Vector2.ClampMagnitude(
+                    enemy.KnockbackVelocity + direction * knockbackSpeed, knockbackSpeed);
             }
             yield return null;
         }

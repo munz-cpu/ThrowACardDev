@@ -3897,6 +3897,7 @@ MonoBehaviour:
   - {fileID: -1450059588422043231, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -7121603259541528628, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -8411913509022890061, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
+  - {fileID: 7103094471002010001, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -4449750773206435264, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -3764806419785303472, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -6885325639852411102, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
@@ -3907,6 +3908,7 @@ MonoBehaviour:
   - {fileID: -5567601544087028506, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 2818744326960976382, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -3941176898354469890, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
+  - {fileID: 7103094471002010002, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 3211338623685376114, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -6639506274876385394, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 7130493534293792794, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
@@ -3919,6 +3921,7 @@ MonoBehaviour:
   - {fileID: 3613295675761230745, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 316973400911282159, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 1765699645502856065, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
+  - {fileID: 7103094471002010003, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -7194960206261815579, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 719032026644603811, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -3989329179972716680, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
@@ -3931,12 +3934,13 @@ MonoBehaviour:
   - {fileID: 8500716100969985210, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -6392154099212043556, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -521140223913612322, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
+  - {fileID: 7103094471002010004, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -2424419020459231184, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 4552693322366976483, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: -8396908038068743654, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 1186864330649270958, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
   - {fileID: 69741481218624884, guid: ce38f79b36b61bb40874bff687a045da, type: 3}
-  visualTheme: 1
+  visualTheme: 0
   classicRankSprites:
   - {fileID: -3966623551211380106, guid: ad9ec398652ab9440aff650ca3fa2f90, type: 3}
   - {fileID: -3158021667700988530, guid: ad9ec398652ab9440aff650ca3fa2f90, type: 3}
@@ -3994,6 +3998,7 @@ MonoBehaviour:
   basicEnemySprite: {fileID: 2789850749225795783, guid: eacc8261d2345a4478ac94aaf3205394, type: 3}
   runnerEnemySprite: {fileID: -8962094140835074361, guid: 20c98c2fc22cd7d4a884964716322cc5, type: 3}
   tankEnemySprite: {fileID: -349683069490009653, guid: d2a7d250208f793489711d41a2ae7d1d, type: 3}
+  rocketJaeminSprite: {fileID: 426535051380836602, guid: a7e09b772664f2440b0a856f82db7672, type: 3}
   startingCoreHealth: 7
   coreRegenInterval: 12
   coreDamageFlashSeconds: 0.32
@@ -4023,7 +4028,7 @@ MonoBehaviour:
   pharahLatchedRadiusMultiplier: 2.5
   pharahPullSpeed: 300
   anaHitsPerBurst: 7
-  paraHitsPerBurst: 7
+  paraHitsPerBurst: 12
   anaMiniCardCount: 6
   anaMiniCardSpeed: 480
   serialSpeedMultiplier: 1.1

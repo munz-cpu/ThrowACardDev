@@ -33,17 +33,16 @@ public static class BuildCardDefenseScene
             return;
         }
         var sprites = new Sprite[4];
-        var rankSprites = new Sprite[48];
+        var rankSprites = new Sprite[sprites.Length * CardDefenseGame.RanksPerSuit];
         foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath("Assets/Resources/CardDeck.png"))
         {
             if (asset is not Sprite sprite) continue;
             int split = sprite.name.LastIndexOf('_');
             if (split < 0 || !int.TryParse(sprite.name.Substring(split + 1), out int index)) continue;
-            if (index >= 0 && index < rankSprites.Length) rankSprites[index] = sprite;
-            if (index == 0) sprites[0] = sprite;
-            if (index == 12) sprites[1] = sprite;
-            if (index == 24) sprites[2] = sprite;
-            if (index == 36) sprites[3] = sprite;
+            if (index < 0 || index >= rankSprites.Length) continue;
+            rankSprites[index] = sprite;
+            if (index % CardDefenseGame.RanksPerSuit == 0)
+                sprites[index / CardDefenseGame.RanksPerSuit] = sprite;
         }
 
         RectTransform background = Rect(root, "Arena Background", Vector2.zero, Vector2.zero);
