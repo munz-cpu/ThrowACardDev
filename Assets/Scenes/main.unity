@@ -4014,14 +4014,9 @@ MonoBehaviour:
   maximumAliveEnemies: 60
   maximumEnemyHealth: 120
   maximumEnemySpeedMultiplier: 1.5
-  baseCoinsPerKill: 1
-  comboHitsPerBonusCoin: 3
-  wallBouncesPerBonusCoin: 2
-  maxComboBonusCoins: 5
-  maxBounceBonusCoins: 5
   upgradeBaseCost: 5
-  upgradeGlobalCostIncrease: 2
-  upgradeLevelCostIncrease: 2
+  upgradeGlobalCostIncrease: 1.5
+  upgradeLevelCostIncrease: 1.5
   aimTimeScale: 0.2
   aimDimOpacity: 0.3
   pharahPullRadius: 250

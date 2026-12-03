@@ -132,17 +132,10 @@ public sealed partial class CardDefenseGame : MonoBehaviour
     [SerializeField, Min(1)] private int maximumEnemyHealth = 120;
     [SerializeField, Min(1f)] private float maximumEnemySpeedMultiplier = 1.5f;
 
-    [Header("코인 보상")]
-    [SerializeField, Min(1)] private int baseCoinsPerKill = 1;
-    [SerializeField, Min(1)] private int comboHitsPerBonusCoin = 3;
-    [SerializeField, Min(1)] private int wallBouncesPerBonusCoin = 2;
-    [SerializeField, Min(0)] private int maxComboBonusCoins = 5;
-    [SerializeField, Min(0)] private int maxBounceBonusCoins = 5;
-
     [Header("스킬 트리 가격")]
     [SerializeField, Min(1)] private int upgradeBaseCost = 5;
-    [SerializeField, Min(0)] private int upgradeGlobalCostIncrease = 2;
-    [SerializeField, Min(0)] private int upgradeLevelCostIncrease = 2;
+    [SerializeField, Min(0f)] private float upgradeGlobalCostIncrease = 1.5f;
+    [SerializeField, Min(0f)] private float upgradeLevelCostIncrease = 1.5f;
 
     [Header("카드 조준 슬로 모션")]
     [SerializeField, Range(0.05f, 1f)] private float aimTimeScale = 0.2f;
@@ -1290,14 +1283,13 @@ public sealed partial class CardDefenseGame : MonoBehaviour
         Enemy enemy = enemies[index];
         Vector2 position = enemy.Rect.anchoredPosition;
         StartCoroutine(Burst(position, enemy.Image.color));
-        int comboBonus = Mathf.Min(maxComboBonusCoins,
-            Mathf.Max(0, slot.Combo - 1) / Mathf.Max(1, comboHitsPerBonusCoin));
-        int bounceBonus = Mathf.Min(maxBounceBonusCoins,
-            slot.WallBounces / Mathf.Max(1, wallBouncesPerBonusCoin));
-        int earnedCoins = Mathf.Max(1, baseCoinsPerKill) + comboBonus + bounceBonus;
-        AddCoins(earnedCoins);
-        ShowPopup("코인 +" + earnedCoins, position + new Vector2(0f, 40f),
-            new Color(1f, 0.83f, 0.3f));
+        int earnedCoins = (int)System.Math.Sqrt(slot.Combo);
+        if (earnedCoins > 0)
+        {
+            AddCoins(earnedCoins);
+            ShowPopup("코인 +" + earnedCoins, position + new Vector2(0f, 40f),
+                new Color(1f, 0.83f, 0.3f));
+        }
         Destroy(enemy.Rect.gameObject);
         enemies.RemoveAt(index);
 
@@ -1757,7 +1749,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
     private int GetUpgradeCost(int index)
     {
         int level = upgradeLevels[index];
-        int cost = upgradeBaseCost + totalUpgrades * upgradeGlobalCostIncrease +
+        float cost = upgradeBaseCost + totalUpgrades * upgradeGlobalCostIncrease +
             level * upgradeLevelCostIncrease;
         if (IsAbilityUpgrade((Upgrade)index))
         {
@@ -1765,7 +1757,7 @@ public sealed partial class CardDefenseGame : MonoBehaviour
             if (level >= AbilityUnlockLevel)
                 cost = cost * 2 + (level - AbilityUnlockLevel) * 10;
         }
-        return cost;
+        return Mathf.FloorToInt(cost);
     }
 
     private static bool IsAbilityUpgrade(Upgrade upgrade)
